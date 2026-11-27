@@ -14,7 +14,7 @@ cfg = json.loads((private / "production-secrets.json").read_text())
 status = json.loads((private / "production-status.json").read_text())
 snapshot = json.loads((private / "production-backup.json").read_text())
 parser = argparse.ArgumentParser()
-parser.add_argument("--source", default="figma-square-avatars")
+parser.add_argument("--source", default="figma-background-avatars")
 args = parser.parse_args()
 assert not status["enabled"] and not status["running"], "Pause the cloud before using its session locally"
 assert status["avatarSync"]["pending"] == 0, "Wait for cloud avatar updates to finish"
