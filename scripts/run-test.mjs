@@ -4,9 +4,9 @@ const base = process.argv[2];
 const action = process.argv[3] || "status";
 if (!base || !["status", "probe", "test-group", "verify"].includes(action)) throw new Error("Usage: node scripts/run-test.mjs https://worker.workers.dev [status|probe|test-group|verify]");
 const secrets = JSON.parse(await readFile(new URL("../private/cloudflare-secrets.json", import.meta.url)));
-const response = await fetch(`${base.replace(/\/$/, "")}/${action}`, {
+const response = await fetch(`${base.replace(/\/$/, "")}/${action}?request=${crypto.randomUUID()}`, {
   method: action === "status" ? "GET" : "POST",
-  headers: { Authorization: `Bearer ${secrets.TEST_ADMIN_TOKEN}` },
+  headers: { Authorization: `Bearer ${secrets.TEST_ADMIN_TOKEN}`, "Cache-Control": "no-cache" },
   signal: AbortSignal.timeout(45000),
 });
 const result = await response.json();

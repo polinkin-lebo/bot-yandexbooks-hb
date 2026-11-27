@@ -3,7 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createOnce, verifyCreated } from "./test-group.js";
 import { withTelegram, safeError } from "./telegram.js";
 
-const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store", "X-HB-Build": "poc-3" } });
 export function authorized(request, expected) {
   if (!expected || expected.length < 32) return false;
   const token = request.headers.get("Authorization") || "";
@@ -14,10 +14,13 @@ export function authorized(request, expected) {
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
-    if (path === "/health" && request.method === "GET") return json({ service: "yandexbooks-hb-cloudflare-test", ok: true });
+    if (path === "/health" && request.method === "GET") return json({ service: "yandexbooks-hb-cloudflare-test", ok: true, build: "poc-3" });
     if (!authorized(request, env.TEST_ADMIN_TOKEN)) return json({ error: "Unauthorized" }, 401);
     if (!((request.method === "GET" && path === "/status") || (request.method === "POST" && ["/probe", "/test-group", "/verify"].includes(path)))) return json({ error: "Not found" }, 404);
-    return env.GROUP_TEST.get(env.GROUP_TEST.idFromName("single-authorized-test-v1")).fetch(request);
+    // v1 was checked after the failed connection: status=not-started, no claim
+    // or Telegram create was made. v2 starts the verified client build fresh.
+    const name = path === "/probe" ? "connectivity-probe-v3" : "single-authorized-test-v2";
+    return env.GROUP_TEST.get(env.GROUP_TEST.idFromName(name)).fetch(request);
   },
 };
 
@@ -42,6 +45,6 @@ export class BirthdayGroupTest extends DurableObject {
         return verifyCreated(this.ctx.storage, telegram, existing);
       });
       return json(result);
-    } catch (error) { return json(safeError(error), 502); }
+    } catch (error) { return json(safeError(error, this.env), 502); }
   }
 }

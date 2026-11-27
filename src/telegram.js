@@ -8,7 +8,8 @@ export async function withTelegram(env, run) {
   }
   const logger = new Logger(LogLevel.NONE);
   const client = new TelegramClient(new StringSession(env.TELEGRAM_SESSION), Number(env.TELEGRAM_API_ID), env.TELEGRAM_API_HASH, {
-    baseLogger: logger, requestRetries: 0, connectionRetries: 1,
+    // GramJS counts attempts here: 1 means send once, never retry a create.
+    baseLogger: logger, requestRetries: 1, connectionRetries: 1,
     autoReconnect: false, floodSleepThreshold: 0, timeout: 10,
     receiveUpdates: false, deviceModel: "Yandex Books birthday test",
     appVersion: "0.1.0", systemVersion: "Cloudflare Workers",
@@ -42,9 +43,15 @@ export async function withTelegram(env, run) {
   }
 }
 
-export function safeError(error) {
-  // Never serialize the client, session, request, or generic exception text.
+export function safeError(error, env = {}) {
+  // Never serialize the client, session or request. Diagnostic text is
+  // redacted against all secret values and returned only to the admin.
   if (error?.seconds) return { error: "TELEGRAM_WAIT", retryAfter: Number(error.seconds) };
   const known = new Set(["OWNER_MISMATCH", "GROUP_VERIFICATION_FAILED", "CREATE_RESULT_UNCERTAIN", "MISSING_TELEGRAM_CONFIGURATION"]);
-  return { error: known.has(error?.message) ? error.message : "TELEGRAM_TEST_FAILED", type: String(error?.name || "Error").replace(/[^A-Za-z0-9_]/g, "").slice(0, 80) };
+  let detail = String(error?.message || "");
+  for (const value of Object.values(env)) {
+    if (typeof value === "string" && value) detail = detail.replaceAll(value, "[REDACTED]");
+  }
+  detail = detail.replace(/[A-Za-z0-9_+\/=-]{32,}/g, "[REDACTED]").slice(0, 240);
+  return { error: known.has(error?.message) ? error.message : "TELEGRAM_TEST_FAILED", type: String(error?.name || "Error").replace(/[^A-Za-z0-9_]/g, "").slice(0, 80), detail };
 }
