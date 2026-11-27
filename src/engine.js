@@ -1,0 +1,276 @@
+import { BotAPI, BotError } from "./bot-api.js";
+import { dueEvents, moscowDate, START_TEXT, SUBSCRIBED_TEXT, START_KEYBOARD, reminderKeyboard } from "./domain.js";
+import { withTelegram, safeError } from "./telegram.js";
+import { BUILD, json, same } from "./common.js";
+
+export class BirthdayEngine {
+  constructor(ctx, env, connect = withTelegram) { this.ctx = ctx; this.env = env; this.connect = connect; this.running = false; this.bot = new BotAPI(env.BOT_TOKEN); }
+  async wake(delay = 1000) {
+    const at = Date.now() + delay, existing = await this.ctx.storage.getAlarm();
+    if (existing === null || existing <= Date.now() || existing > at) await this.ctx.storage.setAlarm(at);
+  }
+  async fetch(request) {
+    const path = new URL(request.url).pathname;
+    const s = this.ctx.storage;
+    try {
+      if (path === "/telegram") {
+        if (!same(request.headers.get("X-Telegram-Bot-Api-Secret-Token"), this.env.WEBHOOK_SECRET)) return json({ error: "Unauthorized" }, 401);
+        const update = await request.json();
+        if (!Number.isSafeInteger(update.update_id)) return json({ error: "INVALID_UPDATE" }, 400);
+        const config = await s.get("config");
+        if (!config) return json({ error: "NOT_IMPORTED" }, 503);
+        // Telegram can randomize the next update ID after a week of inactivity.
+        // Deduplicate exact IDs; a historic polling offset is not a watermark
+        // for webhook updates.
+        if (!await s.get(`update:${update.update_id}`)) {
+          // Store before acknowledging to Telegram. Processing survives a restart.
+          await s.put(`update:${update.update_id}`, { status: "queued", update, receivedAt: new Date().toISOString() });
+          await this.wake();
+        }
+        // Handle commands in the webhook request, so button answers do not
+        // depend on alarm retries after a previous interrupted group job.
+        if (config.enabled) {
+          await this.processUpdates();
+          if ((await s.get(`update:${update.update_id}`))?.status === "queued") await this.processUpdates();
+        }
+        return json({ ok: true });
+      }
+      if (!same(request.headers.get("Authorization"), `Bearer ${this.env.TEST_ADMIN_TOKEN || ""}`) || !this.env.TEST_ADMIN_TOKEN) return json({ error: "Unauthorized" }, 401);
+      if (path === "/admin/status" && request.method === "GET") return json(await this.status());
+      if (path === "/admin/restart" && request.method === "POST") {
+        await s.put("last-restart", new Date().toISOString());
+        await s.setAlarm(Date.now() + 1000);
+        this.ctx.abort("Restart after durable checkpoint; storage retained");
+      }
+      if (path === "/admin/backup" && request.method === "GET") {
+        const data = {};
+        for (const prefix of ["event:", "delivery:", "subscriber:", "update:", "avatar-meta:"]) data[prefix] = Object.fromEntries(await s.list({ prefix }));
+        return json({ at: new Date().toISOString(), bookmark: await s.getCurrentBookmark(), config: await s.get("config"), data });
+      }
+      if (path === "/admin/pause" && request.method === "POST") {
+        if (this.running) return json({ error: "TICK_IN_PROGRESS_TRY_LATER" }, 409);
+        this.running = true;
+        try {
+          const config = await s.get("config");
+          if (!config) return json({ error: "NOT_IMPORTED" }, 400);
+          await s.put("config", { ...config, enabled: false });
+          await s.deleteAlarm();
+          return json({ enabled: false });
+        } finally { this.running = false; }
+      }
+      if (path === "/admin/import" && request.method === "POST") {
+        if (await s.get("config")) return json({ error: "ALREADY_IMPORTED" }, 409);
+        const data = await request.json();
+        if (!Array.isArray(data.members) || !data.members.length || !Array.isArray(data.events) || !Array.isArray(data.subscribers)) return json({ error: "INVALID_IMPORT" }, 400);
+        if (new Set(data.members.map(m => m.login)).size !== data.members.length) return json({ error: "DUPLICATE_MEMBER" }, 400);
+        const config = { members: data.members, offset: data.offset || 0, enabled: false, importedAt: new Date().toISOString() };
+        const values = { config };
+        for (const row of data.events) values[`event:${row.key}`] = row;
+        for (const row of data.subscribers) values[`subscriber:${row.userId}`] = row;
+        for (const row of data.deliveries || []) values[`delivery:${row.eventKey}:${row.userId}`] = row;
+        for (const id of data.processedUpdates || []) values[`update:${id}`] = { status: "done", imported: true };
+        await s.put(values);
+        return json({ imported: true, members: data.members.length, events: data.events.length, subscribers: data.subscribers.length });
+      }
+      if (path.startsWith("/admin/avatar/") && request.method === "POST") {
+        const login = path.slice("/admin/avatar/".length), config = await s.get("config");
+        if (!config || !config.members.some(m => m.login === login)) return json({ error: "UNKNOWN_MEMBER" }, 400);
+        const bytes = await request.arrayBuffer();
+        if (bytes.byteLength > 3 * 1024 * 1024 || new Uint8Array(bytes)[0] !== 137) return json({ error: "INVALID_AVATAR" }, 400);
+        await s.put(`avatar:${login}`, bytes);
+        await s.put(`avatar-meta:${login}`, { bytes: bytes.byteLength });
+        return json({ saved: true, login });
+      }
+      if (path === "/admin/activate" && request.method === "POST") {
+        const config = await s.get("config");
+        if (!config || !this.env.BOT_TOKEN || !this.env.WEBHOOK_SECRET) return json({ error: "MISSING_CONFIGURATION" }, 400);
+        for (const m of config.members.filter(m => m.birthday)) if (!await s.get(`avatar-meta:${m.login}`)) return json({ error: "MISSING_AVATAR", login: m.login }, 400);
+        const me = await this.bot.call("getMe");
+        if (me.username !== "yandexbooks_hb_bot") return json({ error: "WRONG_BOT" }, 400);
+        const hook = await this.bot.call("getWebhookInfo");
+        if (hook.url !== `${this.env.PUBLIC_URL}/telegram`) return json({ error: "WEBHOOK_NOT_CONFIGURED" }, 400);
+        await s.put("config", { ...config, enabled: true, activatedAt: new Date().toISOString() });
+        await this.wake();
+        return json({ enabled: true, bot: me.username });
+      }
+      if (["/tick", "/wake", "/admin/wake"].includes(path) && request.method === "POST") { await this.alarm(); return json({ checked: true }); }
+      return json({ error: "Not found" }, 404);
+    } catch (e) { return json(safeError(e, this.env), 500); }
+  }
+  async status() {
+    const s = this.ctx.storage, config = await s.get("config");
+    const [events, deliveries, subscribers, updates, assets] = await Promise.all(["event:", "delivery:", "subscriber:", "update:", "avatar-meta:"].map(prefix => s.list({ prefix })));
+    const counts = {};
+    for (const d of deliveries.values()) counts[d.status] = (counts[d.status] || 0) + 1;
+    return { build: BUILD, running: this.running, workStage: await s.get("work-stage"), lastRestart: await s.get("last-restart"), enabled: Boolean(config?.enabled), importedAt: config?.importedAt, activatedAt: config?.activatedAt,
+      members: config?.members.length || 0, avatars: assets.size, activeSubscribers: [...subscribers.values()].filter(x => x.active).length,
+      events: [...events.values()].map(({ accessHash, inviteUrl, text, ...rest }) => rest), deliveries: counts,
+      queuedUpdates: [...updates.values()].filter(x => x.status === "queued").length,
+      failedUpdates: [...updates.values()].filter(x => ["failed", "processing"].includes(x.status)).length,
+      lastTick: await s.get("last-tick"), lastError: await s.get("last-error"), floodUntil: await s.get("flood-until"),
+      alarm: await s.getAlarm() };
+  }
+  async alarm() {
+    if (this.running) { await this.wake(5000); return; }
+    this.running = true;
+    try {
+      const config = await this.ctx.storage.get("config");
+      if (!config?.enabled) return;
+      await this.processUpdates();
+      await this.tick(config);
+    } catch (e) {
+      await this.ctx.storage.put("last-error", { at: new Date().toISOString(), ...safeError(e, this.env) });
+      await this.alert("Проверка дней рождения временно не завершилась. Бот повторит проверку автоматически.", "scheduler");
+    } finally {
+      this.running = false;
+      // Self-healing heartbeat, independent of the HTTP client and local Mac.
+      if ((await this.ctx.storage.get("config"))?.enabled) await this.wake(60000);
+    }
+  }
+  async processUpdates() {
+    if (this.updating) return this.updating;
+    this.updating = this.drainUpdates();
+    try { return await this.updating; } finally { this.updating = null; }
+  }
+  async drainUpdates() {
+    const s = this.ctx.storage;
+    const queued = [...(await s.list({ prefix: "update:" })).entries()].filter(([, r]) => r.status === "queued").sort((a, b) => a[1].update.update_id - b[1].update.update_id).slice(0, 10);
+    for (const [key, row] of queued) {
+      // Do not replay an uncertain command response after a network timeout.
+      await s.put(key, { ...row, status: "processing" });
+      try { await this.processUpdate(row.update); await s.put(key, { status: "done", completedAt: new Date().toISOString() }); }
+      catch (e) { await s.put(key, { status: "failed", error: safeError(e, this.env), completedAt: new Date().toISOString() }); }
+    }
+    if (queued.length === 10) await this.wake(1000);
+  }
+  async processUpdate(update) {
+    const s = this.ctx.storage, query = update.callback_query;
+    if (query) {
+      const id = query.from.id, message = query.message, action = query.data || "";
+      if (message?.chat?.type !== "private" || message.chat.id !== id) return;
+      if (action === "subscribe" || action === "unsubscribe") {
+        await s.put(`subscriber:${id}`, { userId: id, active: action === "subscribe" });
+        try { await this.bot.call("answerCallbackQuery", { callback_query_id: query.id }); }
+        catch (e) { if (e.code !== 400) throw e; } // Expired callback must not undo a saved subscription.
+        await this.bot.send(id, action === "subscribe" ? SUBSCRIBED_TEXT : "Хорошо, не буду присылать напоминания. Если передумаешь, нажми /start");
+      } else if (action.startsWith("skip:")) {
+        await this.bot.call("answerCallbackQuery", { callback_query_id: query.id, text: "Хорошо, в другой раз." });
+        await this.bot.call("editMessageReplyMarkup", { chat_id: id, message_id: message.message_id, reply_markup: { inline_keyboard: [] } });
+      }
+      return;
+    }
+    const message = update.message;
+    if (message?.chat?.type !== "private" || message.from?.is_bot) return;
+    const id = message.chat.id, command = (message.text || "").split(/\s/)[0].split("@")[0];
+    if (command === "/start") await this.bot.send(id, START_TEXT, START_KEYBOARD);
+    else if (command === "/stop") {
+      await s.put(`subscriber:${id}`, { userId: id, active: false });
+      await this.bot.send(id, "Напоминания отключены. Чтобы подписаться снова, нажми /start");
+    } else if (command === "/status") {
+      await this.bot.send(id, (await s.get(`subscriber:${id}`))?.active ? "Ты подписан на напоминания." : "Ты пока не подписан. Нажми /start");
+    } else await this.bot.send(id, "Чтобы подписаться на дни рождения команды, нажми /start");
+  }
+  async tick(config, today = moscowDate()) {
+    const s = this.ctx.storage;
+    const due = dueEvents(config.members, today);
+    let groupWorked = false;
+    for (const candidate of due) {
+      let event = await s.get(`event:${candidate.key}`) || { ...candidate, createStarted: false, avatarSet: false };
+      if (!await s.get(`event:${candidate.key}`)) await s.put(`event:${candidate.key}`, event);
+      if ((!event.inviteUrl || !event.avatarSet) && !groupWorked && Date.now() >= (await s.get("flood-until") || 0)) {
+        groupWorked = true;
+        try { event = await this.ensureGroup(event); }
+        catch (e) {
+          if (e.seconds) await s.put("flood-until", Date.now() + (e.seconds + 2) * 1000);
+          await s.put("last-error", { at: new Date().toISOString(), event: event.key, ...safeError(e, this.env) });
+          if (!e.seconds) await this.alert("Не удалось подготовить чат ближайшего дня рождения. Бот сохранит состояние и повторит проверку.", `group:${event.key}`);
+          continue;
+        }
+      }
+      if (event.inviteUrl && event.avatarSet) await this.deliver(event);
+    }
+    const pendingGroups = [];
+    for (const candidate of due) {
+      const actual = await s.get(`event:${candidate.key}`);
+      if (!actual?.inviteUrl || !actual?.avatarSet) pendingGroups.push(candidate.key);
+    }
+    if (!pendingGroups.length) await s.put("last-error", null);
+    await s.put("last-tick", { at: new Date().toISOString(), today, due: due.map(e => e.key), pendingGroups, complete: pendingGroups.length === 0 });
+  }
+  async ensureGroup(event) {
+    const s = this.ctx.storage, marker = `birthday-event:${event.key}`;
+    const avatar = await s.get(`avatar:${event.login}`);
+    if (!avatar) throw new Error("MISSING_AVATAR");
+    await s.put("work-stage", { stage: "connect", event: event.key, at: new Date().toISOString() });
+    return this.connect(this.env, async telegram => {
+      await telegram.owner();
+      await s.put("work-stage", { stage: "authorized", event: event.key, at: new Date().toISOString() });
+      if (!event.chatId) {
+        if (event.createStarted) {
+          const found = await telegram.recover(event.title, marker);
+          if (!found) throw new Error("CREATE_RESULT_UNCERTAIN");
+          event = { ...event, ...found };
+        } else {
+          event = { ...event, createStarted: true };
+          await s.put(`event:${event.key}`, event);
+          try { event = { ...event, ...await telegram.create(event.title, marker) }; }
+          catch (e) {
+            // An explicit RPC 4xx/flood rejection is known not to have created it.
+            if (e.code >= 400 && e.code < 500) await s.put(`event:${event.key}`, { ...event, createStarted: false });
+            throw e;
+          }
+        }
+        await s.put(`event:${event.key}`, event);
+      }
+      if (!event.avatarSet) {
+        await s.put("work-stage", { stage: "avatar", event: event.key, at: new Date().toISOString() });
+        await telegram.photo(event, avatar, event.login, async (part, parts) => {
+          await s.put("work-stage", { stage: "avatar-upload", event: event.key, part, parts, at: new Date().toISOString() });
+        });
+        event = { ...event, avatarSet: true };
+        await s.put(`event:${event.key}`, event);
+      }
+      if (!event.inviteUrl) {
+        await s.put("work-stage", { stage: "invite", event: event.key, at: new Date().toISOString() });
+        event = { ...event, inviteUrl: await telegram.invite(event) };
+        await s.put(`event:${event.key}`, event);
+      }
+      await telegram.clearAbout(event);
+      await s.put("work-stage", { stage: "ready", event: event.key, at: new Date().toISOString() });
+      return event;
+    });
+  }
+  async deliver(event) {
+    const s = this.ctx.storage;
+    const subscribers = [...(await s.list({ prefix: "subscriber:" })).values()].filter(x => x.active);
+    let attempted = 0;
+    for (const sub of subscribers) {
+      const key = `delivery:${event.key}:${sub.userId}`, old = await s.get(key);
+      if (old && !(old.status === "retry" && old.retryAt <= Date.now())) continue;
+      if (attempted >= 20) { await this.wake(1000); break; }
+      // Read the subscription again, since /stop may arrive during a tick.
+      if (!(await s.get(`subscriber:${sub.userId}`))?.active) continue;
+      attempted++;
+      const row = { eventKey: event.key, userId: sub.userId, status: "sending", at: new Date().toISOString() };
+      await s.put(key, row);
+      try {
+        const sent = await this.bot.send(sub.userId, event.text, reminderKeyboard(event));
+        await s.put(key, { ...row, status: "sent", messageId: sent.message_id });
+      } catch (e) {
+        if (e instanceof BotError && e.code === 429) {
+          await s.put(key, { ...row, status: "retry", retryAt: Date.now() + (e.retryAfter || 30) * 1000 });
+          break;
+        }
+        await s.put(key, { ...row, status: e instanceof BotError && e.code < 500 ? "failed" : "uncertain", error: safeError(e, this.env) });
+        if (e.code === 403) await s.put(`subscriber:${sub.userId}`, { ...sub, active: false });
+        else await this.alert("Ответ Telegram об отправке одного напоминания не подтверждён. Автоповтор отключён, чтобы не прислать дубль.", `delivery:${event.key}:${sub.userId}`);
+      }
+    }
+  }
+  async alert(text, key) {
+    const name = `alert:${key}`, old = await this.ctx.storage.get(name);
+    if (old && Date.now() - old < 86400000) return;
+    await this.ctx.storage.put(name, Date.now());
+    try { await this.bot.send(this.env.OWNER_TELEGRAM_ID, text); } catch { /* Persisted status remains available. */ }
+  }
+}

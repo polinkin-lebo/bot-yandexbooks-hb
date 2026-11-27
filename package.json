@@ -1,12 +1,14 @@
 {
   "name": "bot-yandexbooks-hb",
   "version": "1.0.0",
-  "description": "Cloudflare Free proof of concept: create one private Telegram birthday group",
+  "description": "Yandex Books birthday bot on Cloudflare Workers Free",
   "scripts": {
     "test": "node --test test/*.test.js",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "check": "wrangler deploy --dry-run"
+    "check": "wrangler deploy --dry-run",
+    "deploy:production": "wrangler deploy -c wrangler.production.jsonc",
+    "check:production": "wrangler deploy -c wrangler.production.jsonc --dry-run"
   },
   "repository": {
     "type": "git",

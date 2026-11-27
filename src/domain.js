@@ -1,0 +1,30 @@
+export const START_TEXT = "Привет, это бот дней рождения в Яндекс Книгах. Подпишись и я буду отправлять тебе напоминания о днях рождения коллег за 10 дней до их начала. Ты сможешь добавиться в чат с поздравлениями конкретного коллеги, если захочешь поучаствовать. А если не захочешь, то просто не добавляйся в чат :)";
+export const SUBSCRIBED_TEXT = "Супер! Пришлю тебе уведомление за 10 дней до дня рождения твоего коллеги";
+export const START_KEYBOARD = [[{ text: "Участвую", callback_data: "subscribe" }, { text: "Нет, спасибо", callback_data: "unsubscribe" }]];
+const MONTHS = ["", "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const SHORT = ["", "янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+export function moscowDate(now = new Date()) {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+}
+export function dueEvents(members, today) {
+  const start = new Date(`${today}T00:00:00Z`);
+  if (!Number.isFinite(start.getTime())) throw new Error("INVALID_DATE");
+  const end = new Date(start.getTime() + 10 * 86400000);
+  const result = [];
+  for (const member of members) {
+    if (!member.birthday) continue;
+    const [month, day] = member.birthday.split("-").map(Number);
+    for (let year = start.getUTCFullYear(); year <= end.getUTCFullYear(); year++) {
+      const max = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      const observed = Math.min(day, max);
+      const date = new Date(Date.UTC(year, month - 1, observed));
+      if (date < start || date > end) continue;
+      const name = member.displayName;
+      result.push({ key: `${member.login}:${year}`, login: member.login, birthday: date.toISOString().slice(0, 10),
+        title: `др ${observed} ${SHORT[month]} | ${name}`,
+        text: `${name} празднует свой день рождения ${observed} ${MONTHS[month]}\nЕсли хочешь поздравить его и поучаствовать в подарке, добавься в группу` });
+    }
+  }
+  return result.sort((a, b) => a.birthday.localeCompare(b.birthday) || a.login.localeCompare(b.login));
+}
+export const reminderKeyboard = event => [[{ text: "Добавиться", url: event.inviteUrl }, { text: "В другой раз", callback_data: `skip:${event.key}` }]];

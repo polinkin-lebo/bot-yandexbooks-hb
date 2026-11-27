@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "yandexbooks-hb",
+  "main": "src/production.js",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "vars": { "PUBLIC_URL": "https://yandexbooks-hb.polina-a-k.workers.dev" },
+  "durable_objects": {
+    "bindings": [{ "name": "BIRTHDAYS", "class_name": "BirthdayCoordinator" }],
+    "code_update_strategy": { "mode": "immediate" }
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BirthdayCoordinator"] }],
+  "triggers": { "crons": ["* * * * *"] },
+  "observability": { "enabled": false }
+}

@@ -11,11 +11,15 @@ export async function withTelegram(env, run) {
     // GramJS counts attempts here: 1 means send once, never retry a create.
     baseLogger: logger, requestRetries: 1, connectionRetries: 1,
     autoReconnect: false, floodSleepThreshold: 0, timeout: 10,
-    receiveUpdates: false, deviceModel: "Yandex Books birthday test",
+    receiveUpdates: false, deviceModel: "Yandex Books birthday bot",
     appVersion: "0.1.0", systemVersion: "Cloudflare Workers",
   });
-  const timer = setTimeout(() => { void client.disconnect(); }, 25000);
-  try {
+  let expired = false, timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => { expired = true; void client.disconnect(); reject(new Error("TELEGRAM_DEADLINE")); }, 25000);
+  });
+  const guard = () => { if (expired) throw new Error("TELEGRAM_DEADLINE"); };
+  const operation = async () => {
     await client.connect();
     const telegram = {
       async owner() {
@@ -35,11 +39,56 @@ export async function withTelegram(env, run) {
         const channel = full.chats.find(c => c.id.toString() === group.chatId);
         return { title: channel.title, participantsCount: full.fullChat.participantsCount, creator: Boolean(channel.creator), private: !channel.username };
       },
+      async recover(title, marker) {
+        const dialogs = await client.getDialogs({ limit: 100 });
+        for (const dialog of dialogs) {
+          if (dialog.title !== title || !(dialog.entity instanceof Api.Channel)) continue;
+          const full = await client.invoke(new Api.channels.GetFullChannel({ channel: dialog.entity }));
+          if (full.fullChat.about === marker) return { chatId: dialog.entity.id.toString(), accessHash: dialog.entity.accessHash.toString() };
+        }
+        return null;
+      },
+      async photo(group, bytes, login, progress = async () => {}) {
+        const buffer = Buffer.from(bytes);
+        // Upload over the already authenticated sender. GramJS uploadFile opens
+        // an additional exported sender and can retry forever in Workers.
+        const random = crypto.getRandomValues(new Uint8Array(8));
+        const fileId = new DataView(random.buffer).getBigInt64(0);
+        const partSize = 16 * 1024, parts = Math.ceil(buffer.length / partSize);
+        for (let part = 0; part < parts; part++) {
+          guard();
+          await progress(part, parts);
+          await client.invoke(new Api.upload.SaveFilePart({ fileId, filePart: part, bytes: buffer.subarray(part * partSize, (part + 1) * partSize) }));
+        }
+        await progress(parts, parts);
+        guard();
+        const file = new Api.InputFile({ id: fileId, parts, name: `${login}.png`, md5Checksum: "" });
+        const channel = new Api.InputChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
+        await client.invoke(new Api.channels.EditPhoto({ channel, photo: new Api.InputChatUploadedPhoto({ file }) }));
+      },
+      async invite(group) {
+        const peer = new Api.InputPeerChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
+        return (await client.invoke(new Api.messages.ExportChatInvite({ peer }))).link;
+      },
+      async clearAbout(group) {
+        const peer = new Api.InputPeerChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
+        try { await client.invoke(new Api.messages.EditChatAbout({ peer, about: "" })); }
+        catch (e) { if (e.errorMessage !== "CHAT_ABOUT_NOT_MODIFIED") throw e; }
+      },
     };
+    for (const key of Object.keys(telegram)) {
+      const action = telegram[key];
+      telegram[key] = async (...args) => { guard(); return action(...args); };
+    }
     return await run(telegram);
+  };
+  try {
+    return await Promise.race([operation(), deadline]);
   } finally {
     clearTimeout(timer);
-    await client.disconnect();
+    let disconnectTimer;
+    await Promise.race([client.disconnect(), new Promise(resolve => { disconnectTimer = setTimeout(resolve, 1000); })]);
+    clearTimeout(disconnectTimer);
   }
 }
 
