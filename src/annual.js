@@ -10,7 +10,7 @@ export function reminderSlot(birthday, today) {
 export function groupReminderText(member, days) {
   if (days === 10) return `через 10 дней ${personName(member).split(/\s+/)[0]} празднует свой день рождения! пора подумать о том, что ${member.gender === "female" ? "её" : "его"} может порадовать`;
   if (days === 3) return "осталось всего 3 дня до даты Х, а это напоминалка о том, что пора позаботиться о поздравлении";
-  return "Ура! День рождения настал! не забудьте поздравить именинника!";
+  return `Ура! День рождения настал! не забудьте поздравить ${member.gender === "female" ? "именинницу" : "именинника"}!`;
 }
 export function moscowHour(now = new Date()) {
   return Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Moscow", hour: "2-digit", hourCycle: "h23" }).format(now));
