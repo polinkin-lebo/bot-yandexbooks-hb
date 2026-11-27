@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { BirthdayEngine } from "../src/engine.js";
 import { BotError } from "../src/bot-api.js";
-import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, START_KEYBOARD, SUBSCRIBED_TEXT } from "../src/domain.js";
+import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, START_ENTITIES, START_KEYBOARD, SUBSCRIBED_TEXT } from "../src/domain.js";
 import { same } from "../src/common.js";
 import { photoChangeMessageIds } from "../src/telegram.js";
 import { Api } from "telegram";
@@ -35,7 +35,7 @@ function fixture(members = [MEMBER]) {
   };
   const engine = new BirthdayEngine({ storage }, env, async (_env, run) => run(telegram));
   engine.bot = {
-    async send(id, text, keyboard) { calls.push({ id, text, keyboard }); return { message_id: calls.length }; },
+    async send(id, text, keyboard, entities) { calls.push({ id, text, keyboard, ...(entities ? { entities } : {}) }); return { message_id: calls.length }; },
     async call(method, params) { calls.push({ method, params }); return true; },
   };
   data.set("config", { members, enabled: true, offset: 10 });
@@ -50,7 +50,19 @@ test("start sends three balloons before the exact welcome text and subscription 
   assert.deepEqual(f.calls[0], { method: "sendSticker", params: { chat_id: 2, sticker: "three-balloons" } });
   assert.equal(f.calls[1].text, START_TEXT);
   assert.deepEqual(f.calls[1].keyboard, START_KEYBOARD);
+  assert.deepEqual(f.calls[1].entities, START_ENTITIES);
   assert.equal(f.data.has("subscriber:2"), false);
+});
+test("welcome preserves the requested four paragraphs and the branded animated sunglasses emoji", () => {
+  assert.deepEqual(START_TEXT.split("\n\n"), [
+    "Привет, это бот дней рождения в Яндекс Книгах 😎",
+    "Нажми «Участвую», и я буду отправлять тебе напоминания о днях рождения коллег за 10 дней до их начала",
+    "Бот не будет тебя никуда автоматически добавлять, он лишь напомнит, что скоро день рождения и предложит присоединиться в чат. Решение об участии в поздравлении конкретного коллеги ты будешь принимать самостоятельно",
+    "Ну что?",
+  ]);
+  const emoji = START_ENTITIES[0];
+  assert.equal(START_TEXT.slice(emoji.offset, emoji.offset + emoji.length), "😎");
+  assert.equal(emoji.custom_emoji_id, "5465489799924197136");
 });
 test("subscribe sends the configured balloon sticker before the unchanged confirmation", async () => {
   const f = fixture();

@@ -1,5 +1,5 @@
 import { BotAPI, BotError } from "./bot-api.js";
-import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, SUBSCRIBED_TEXT, START_KEYBOARD, reminderKeyboard } from "./domain.js";
+import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, START_ENTITIES, SUBSCRIBED_TEXT, START_KEYBOARD, reminderKeyboard } from "./domain.js";
 import { withTelegram, safeError } from "./telegram.js";
 import { BUILD, json, same } from "./common.js";
 import { AnnualChats } from "./annual.js";
@@ -257,7 +257,7 @@ export class BirthdayEngine {
     if (command === "/start") {
       const sticker = (await s.get("config"))?.groupStickers?.["0"];
       if (sticker) await this.bot.call("sendSticker", { chat_id: id, sticker });
-      await this.bot.send(id, START_TEXT, START_KEYBOARD);
+      await this.bot.send(id, START_TEXT, START_KEYBOARD, START_ENTITIES);
     }
     else if (command === "/stop") {
       await s.put(`subscriber:${id}`, { userId: id, active: false });

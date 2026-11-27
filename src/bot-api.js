@@ -20,7 +20,7 @@ export class BotAPI {
     if (!payload.ok) throw new BotError(method, payload);
     return payload.result;
   }
-  send(userId, text, keyboard) {
-    return this.call("sendMessage", { chat_id: userId, text, ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}) });
+  send(userId, text, keyboard, entities) {
+    return this.call("sendMessage", { chat_id: userId, text, ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}), ...(entities ? { entities } : {}) });
   }
 }

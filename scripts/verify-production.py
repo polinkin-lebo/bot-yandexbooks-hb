@@ -8,7 +8,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
-import sys
+import subprocess
 from telethon import TelegramClient, functions, types
 from telethon.sessions import StringSession
 
@@ -24,8 +24,7 @@ status = json.loads((private / "production-status.json").read_text())
 snapshot = json.loads((private / "production-backup.json").read_text())
 if not status.get("lastTick", {}).get("complete"):
     raise SystemExit("Cloud group preparation must finish before sequential verification.")
-sys.path.insert(0, str(root.parent / "birthday-bot-yandex-books"))
-from birthday_bot.domain import START_TEXT
+START_TEXT = subprocess.check_output(["node", "--input-type=module", "-e", "import { START_TEXT } from './src/domain.js'; process.stdout.write(START_TEXT)"], cwd=root, text=True)
 
 def save(name, data):
     file = private / name
