@@ -4,6 +4,16 @@ import { BirthdayEngine } from "../src/engine.js";
 import { BotError } from "../src/bot-api.js";
 import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT } from "../src/domain.js";
 import { same } from "../src/common.js";
+import { photoChangeMessageIds } from "../src/telegram.js";
+import { Api } from "telegram";
+
+test("photo cleanup selects only photo-change service messages from the updated channel", () => {
+  const action = new Api.MessageActionChatEditPhoto({ photo: new Api.PhotoEmpty({ id: 1n }) });
+  const photo = (id, channelId) => ({ message: { id, peerId: new Api.PeerChannel({ channelId: BigInt(channelId) }), action } });
+  const updates = [photo(10, 100), photo(11, 200), { message: { id: 12, peerId: new Api.PeerChannel({ channelId: 100n }), message: "Собираем подарок" } }, { message: { id: 13, peerId: new Api.PeerChannel({ channelId: 100n }), action: new Api.MessageActionChatEditTitle({ title: "Новый заголовок" }) } }];
+  assert.deepEqual(photoChangeMessageIds(updates, "100"), [10]);
+  assert.deepEqual(photoChangeMessageIds(undefined, "100"), []);
+});
 
 const MEMBER = { login: "test-person", displayName: "Маша Примерова", birthday: "12-02" };
 function fixture(members = [MEMBER]) {

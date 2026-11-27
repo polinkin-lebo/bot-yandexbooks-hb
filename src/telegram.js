@@ -2,6 +2,13 @@ import { TelegramClient, Api } from "telegram";
 import { StringSession } from "telegram/sessions/index.js";
 import { Logger, LogLevel } from "telegram/extensions/Logger.js";
 
+export function photoChangeMessageIds(updates, chatId) {
+  return (updates || []).map(u => u.message).filter(m =>
+    m?.action instanceof Api.MessageActionChatEditPhoto &&
+    m.peerId instanceof Api.PeerChannel && m.peerId.channelId.toString() === String(chatId)
+  ).map(m => m.id);
+}
+
 export async function withTelegram(env, run) {
   for (const key of ["TELEGRAM_SESSION", "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "OWNER_TELEGRAM_ID"]) {
     if (!env[key]) throw new Error("MISSING_TELEGRAM_CONFIGURATION");
@@ -71,7 +78,9 @@ export async function withTelegram(env, run) {
         guard();
         const file = new Api.InputFile({ id: fileId, parts, name: `${login}.png`, md5Checksum: "" });
         const channel = new Api.InputChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
-        await client.invoke(new Api.channels.EditPhoto({ channel, photo: new Api.InputChatUploadedPhoto({ file }) }));
+        const updated = await client.invoke(new Api.channels.EditPhoto({ channel, photo: new Api.InputChatUploadedPhoto({ file }) }));
+        const photoMessages = photoChangeMessageIds(updated.updates, group.chatId);
+        if (photoMessages.length) await client.invoke(new Api.channels.DeleteMessages({ channel, id: photoMessages }));
         const actual = await telegram.verify(group);
         if (!actual.photoId) throw new Error("AVATAR_VERIFICATION_FAILED");
         return { photoId: actual.photoId };
