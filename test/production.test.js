@@ -287,7 +287,7 @@ test("Staff handle follows the full display name only in reminder text", () => {
   assert.doesNotMatch(formatEvent(MEMBER, "2026-12-02").text, /@/);
 });
 test("birthday invitations choose the pronoun from Staff gender", () => {
-  for (const [gender, pronoun] of [["female", "ее"], ["male", "его"]]) {
+  for (const [gender, pronoun] of [["female", "её"], ["male", "его"]]) {
     const event = formatEvent({ ...MEMBER, gender }, "2026-12-02");
     assert.match(event.text, new RegExp(`Если хочешь поздравить ${pronoun} и поучаствовать в подарке, добавься в группу$`));
     assert.doesNotMatch(event.text, /его\/ее/);

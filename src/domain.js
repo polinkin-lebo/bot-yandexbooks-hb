@@ -4,17 +4,18 @@ export const SUBSCRIBED_TEXT = "Супер! Пришлю тебе уведомл
 export const START_KEYBOARD = [[{ text: "Участвую", callback_data: "subscribe" }, { text: "Нет, спасибо", callback_data: "unsubscribe" }]];
 const MONTHS = ["", "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
 const SHORT = ["", "янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+export const personName = member => member.displayName.trim().replace(/^Сережа(?=\s|$)/u, "Серёжа");
 export function telegramUsername(value) {
   const clean = String(value || "").trim().replace(/^@/, "");
   return /^[A-Za-z0-9_]{3,32}$/.test(clean) ? clean : null;
 }
 export function formatEvent(member, birthday) {
   const [year, month, day] = birthday.split("-").map(Number);
-  const name = member.displayName, username = telegramUsername(member.telegramUsername);
+  const name = personName(member), username = telegramUsername(member.telegramUsername);
   const mention = username ? ` @${username}` : "";
   return { key: `${member.login}:${year}`, login: member.login, birthday,
     title: `др ${name} | ${day} ${SHORT[month]}`,
-    text: `${name}${mention} празднует свой день рождения ${day} ${MONTHS[month]}\nЕсли хочешь поздравить ${member.gender === "female" ? "ее" : "его"} и поучаствовать в подарке, добавься в группу` };
+    text: `${name}${mention} празднует свой день рождения ${day} ${MONTHS[month]}\nЕсли хочешь поздравить ${member.gender === "female" ? "её" : "его"} и поучаствовать в подарке, добавься в группу` };
 }
 export function moscowDate(now = new Date()) {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);

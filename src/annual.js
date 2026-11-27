@@ -1,4 +1,4 @@
-import { dueEvents, formatEvent, moscowDate, reminderKeyboard } from "./domain.js";
+import { dueEvents, formatEvent, moscowDate, reminderKeyboard, personName } from "./domain.js";
 import { safeError } from "./telegram.js";
 
 export const botChatId = group => Number(`-100${group.chatId}`);
@@ -8,7 +8,7 @@ export function reminderSlot(birthday, today) {
   return [10, 3, 0].includes(days) ? days : null;
 }
 export function groupReminderText(member, days) {
-  if (days === 10) return `через 10 дней ${member.displayName.trim().split(/\s+/)[0]} празднует свой день рождения! пора подумать о том, что ${member.gender === "female" ? "ее" : "его"} может порадовать`;
+  if (days === 10) return `через 10 дней ${personName(member).split(/\s+/)[0]} празднует свой день рождения! пора подумать о том, что ${member.gender === "female" ? "её" : "его"} может порадовать`;
   if (days === 3) return "осталось всего 3 дня до даты Х, а это напоминалка о том, что пора позаботиться о поздравлении";
   return "Ура! День рождения настал! не забудьте поздравить именинника!";
 }
