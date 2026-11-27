@@ -1,0 +1,30 @@
+{
+  "name": "bot-yandexbooks-hb",
+  "version": "1.0.0",
+  "description": "Cloudflare Free proof of concept: create one private Telegram birthday group",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "wrangler deploy --dry-run"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/polinkin-lebo/bot-yandexbooks-hb.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/polinkin-lebo/bot-yandexbooks-hb/issues"
+  },
+  "homepage": "https://github.com/polinkin-lebo/bot-yandexbooks-hb#readme",
+  "dependencies": {
+    "telegram": "2.26.22"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.0"
+  },
+  "private": true,
+  "type": "module"
+}

@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "yandexbooks-hb-cloudflare-test",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "durable_objects": {
+    "bindings": [{ "name": "GROUP_TEST", "class_name": "BirthdayGroupTest" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BirthdayGroupTest"] }],
+  "observability": { "enabled": false }
+}

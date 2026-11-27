@@ -1,0 +1,10 @@
+node_modules/
+.wrangler/
+.dev.vars*
+.env*
+!.env.example
+private/
+*.session*
+*.sqlite*
+*.log
+
