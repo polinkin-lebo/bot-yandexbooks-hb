@@ -16,7 +16,10 @@ async function bot(method, params = {}) {
   if (!data.ok) throw new Error(`Bot API ${method} rejected: ${data.error_code}`);
   return data.result;
 }
-if (action === "handles") {
+if (action === "subscription-sticker") {
+  const data = JSON.parse(await readFile(new URL("../private/subscription-balloon.json", import.meta.url)));
+  console.log(await admin("subscription-sticker", "POST", JSON.stringify({ fileId: data.fileId })));
+} else if (action === "handles") {
   console.log(await admin("handles", "POST", await readFile(new URL("../private/staff-handles.json", import.meta.url))));
 } else if (action === "import") {
   console.log(await admin("import", "POST", await readFile(new URL("../private/production-import.json", import.meta.url))));

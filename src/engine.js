@@ -37,6 +37,13 @@ export class BirthdayEngine {
       }
       if (!same(request.headers.get("Authorization"), `Bearer ${this.env.TEST_ADMIN_TOKEN || ""}`) || !this.env.TEST_ADMIN_TOKEN) return json({ error: "Unauthorized" }, 401);
       if (path === "/admin/status" && request.method === "GET") return json(await this.status());
+      if (path === "/admin/subscription-sticker" && request.method === "POST") {
+        const config = await s.get("config"), { fileId } = await request.json();
+        if (!config || typeof fileId !== "string" || !/^[A-Za-z0-9_-]{20,512}$/.test(fileId)) return json({ error: "INVALID_STICKER" }, 400);
+        await this.bot.call("getFile", { file_id: fileId });
+        await s.put("config", { ...config, subscriptionSticker: fileId });
+        return json({ subscriptionBalloon: true });
+      }
       if (path === "/admin/avatar-rollout" && request.method === "POST") {
         if (this.running) return json({ error: "TICK_IN_PROGRESS_TRY_LATER" }, 409);
         const config = await s.get("config"), data = await request.json();
@@ -168,7 +175,7 @@ export class BirthdayEngine {
     const pendingMessages = [...deliveries.values()].filter(d => d.status === "sent" && d.messageId && !d.presentationUnavailable && events.get(`event:${d.eventKey}`)?.text !== d.presentationText).length;
     const pendingAvatars = [...events.values()].filter(e => e.chatId && members.has(e.login) && assets.get(`avatar-meta:${e.login}`)?.revision && e.avatarRevision !== assets.get(`avatar-meta:${e.login}`).revision).length;
     return { build: BUILD, presentation: { enabled: Boolean(config?.presentationEnabled), handles: (config?.members || []).filter(m => m.telegramUsername).length, pendingTitles, pendingMessages }, running: this.running, workStage: await s.get("work-stage"), lastRestart: await s.get("last-restart"), enabled: Boolean(config?.enabled), importedAt: config?.importedAt, activatedAt: config?.activatedAt,
-      members: config?.members.length || 0, avatars: [...assets.keys()].filter(key => members.has(key.slice("avatar-meta:".length))).length, avatarSync: { enabled: Boolean(config?.avatarSyncEnabled), pending: pendingAvatars, error: await s.get("avatar-sync-error") }, activeSubscribers: [...subscribers.values()].filter(x => x.active).length,
+      members: config?.members.length || 0, subscriptionBalloon: Boolean(config?.subscriptionSticker), avatars: [...assets.keys()].filter(key => members.has(key.slice("avatar-meta:".length))).length, avatarSync: { enabled: Boolean(config?.avatarSyncEnabled), pending: pendingAvatars, error: await s.get("avatar-sync-error") }, activeSubscribers: [...subscribers.values()].filter(x => x.active).length,
       events: [...events.values()].map(({ accessHash, inviteUrl, text, ...rest }) => rest), deliveries: counts,
       queuedUpdates: [...updates.values()].filter(x => x.status === "queued").length,
       failedUpdates: [...updates.values()].filter(x => ["failed", "processing"].includes(x.status)).length,
@@ -217,6 +224,8 @@ export class BirthdayEngine {
         await s.put(`subscriber:${id}`, { userId: id, active: action === "subscribe" });
         try { await this.bot.call("answerCallbackQuery", { callback_query_id: query.id }); }
         catch (e) { if (e.code !== 400) throw e; } // Expired callback must not undo a saved subscription.
+        const sticker = action === "subscribe" && (await s.get("config"))?.subscriptionSticker;
+        if (sticker) await this.bot.call("sendSticker", { chat_id: id, sticker });
         await this.bot.send(id, action === "subscribe" ? SUBSCRIBED_TEXT : "Хорошо, не буду присылать напоминания. Если передумаешь, нажми /start");
       } else if (action.startsWith("skip:")) {
         const key = `delivery:${action.slice(5)}:${id}`, old = await s.get(key);

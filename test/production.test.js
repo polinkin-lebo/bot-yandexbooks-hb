@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { BirthdayEngine } from "../src/engine.js";
 import { BotError } from "../src/bot-api.js";
-import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT } from "../src/domain.js";
+import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, SUBSCRIBED_TEXT } from "../src/domain.js";
 import { same } from "../src/common.js";
 import { photoChangeMessageIds } from "../src/telegram.js";
 import { Api } from "telegram";
@@ -43,6 +43,19 @@ function fixture(members = [MEMBER]) {
   for (const m of members) data.set(`avatar:${m.login}`, new ArrayBuffer(10));
   return { engine, storage, data, calls, groups, telegram, env };
 }
+test("subscribe sends the configured balloon sticker before the unchanged confirmation", async () => {
+  const f = fixture();
+  f.data.set("config", { ...f.data.get("config"), subscriptionSticker: "balloon-file" });
+  await f.engine.processUpdate({ callback_query: { id: "subscribe", from: { id: 2 }, message: { chat: { id: 2, type: "private" } }, data: "subscribe" } });
+  assert.equal(f.data.get("subscriber:2").active, true);
+  assert.deepEqual(f.calls[1], { method: "sendSticker", params: { chat_id: 2, sticker: "balloon-file" } });
+  assert.equal(f.calls[2].text, SUBSCRIBED_TEXT);
+  assert.equal(f.calls[2].id, 2);
+  f.calls.length = 0;
+  await f.engine.processUpdate({ callback_query: { id: "unsubscribe", from: { id: 2 }, message: { chat: { id: 2, type: "private" } }, data: "unsubscribe" } });
+  assert.equal(f.data.get("subscriber:2").active, false);
+  assert.equal(f.calls.some(c => c.method === "sendSticker"), false);
+});
 test("chunked avatar upload verifies checksum before replacing an existing image", async () => {
   const f = fixture(), bytes = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
   const revision = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(b => b.toString(16).padStart(2, "0")).join("");
