@@ -37,7 +37,7 @@ export async function withTelegram(env, run) {
         const peer = new Api.InputChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
         const full = await client.invoke(new Api.channels.GetFullChannel({ channel: peer }));
         const channel = full.chats.find(c => c.id.toString() === group.chatId);
-        return { title: channel.title, participantsCount: full.fullChat.participantsCount, creator: Boolean(channel.creator), private: !channel.username };
+        return { title: channel.title, participantsCount: full.fullChat.participantsCount, creator: Boolean(channel.creator), private: !channel.username, photoId: channel.photo?.photoId?.toString() };
       },
       async rename(group, title) {
         const channel = new Api.InputChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
@@ -72,6 +72,9 @@ export async function withTelegram(env, run) {
         const file = new Api.InputFile({ id: fileId, parts, name: `${login}.png`, md5Checksum: "" });
         const channel = new Api.InputChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
         await client.invoke(new Api.channels.EditPhoto({ channel, photo: new Api.InputChatUploadedPhoto({ file }) }));
+        const actual = await telegram.verify(group);
+        if (!actual.photoId) throw new Error("AVATAR_VERIFICATION_FAILED");
+        return { photoId: actual.photoId };
       },
       async invite(group) {
         const peer = new Api.InputPeerChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });

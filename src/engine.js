@@ -37,6 +37,16 @@ export class BirthdayEngine {
       }
       if (!same(request.headers.get("Authorization"), `Bearer ${this.env.TEST_ADMIN_TOKEN || ""}`) || !this.env.TEST_ADMIN_TOKEN) return json({ error: "Unauthorized" }, 401);
       if (path === "/admin/status" && request.method === "GET") return json(await this.status());
+      if (path === "/admin/avatar-rollout" && request.method === "POST") {
+        if (this.running) return json({ error: "TICK_IN_PROGRESS_TRY_LATER" }, 409);
+        const config = await s.get("config"), data = await request.json();
+        const logins = data.logins;
+        if (!config || !Array.isArray(logins) || !logins.length || new Set(logins).size !== logins.length || logins.some(login => !config.members.some(m => m.login === login))) return json({ error: "INVALID_ROSTER" }, 400);
+        for (const login of logins) if (!(await s.get(`avatar-meta:${login}`))?.revision) return json({ error: "MISSING_VERSIONED_AVATAR", login }, 400);
+        await s.put("config", { ...config, members: config.members.filter(m => logins.includes(m.login)), avatarSyncEnabled: true, avatarsUpdatedAt: new Date().toISOString() });
+        await this.wake();
+        return json({ members: logins.length, avatarSyncEnabled: true });
+      }
       if (path === "/admin/handles" && request.method === "POST") {
         if (this.running) return json({ error: "TICK_IN_PROGRESS_TRY_LATER" }, 409);
         const config = await s.get("config"), data = await request.json();
@@ -87,13 +97,49 @@ export class BirthdayEngine {
         await s.put(values);
         return json({ imported: true, members: data.members.length, events: data.events.length, subscribers: data.subscribers.length });
       }
+      if (path.startsWith("/admin/avatar-part/") && request.method === "POST") {
+        const [login, revision, index] = path.slice("/admin/avatar-part/".length).split("/");
+        const config = await s.get("config");
+        const bytes = request.headers.get("Content-Type")?.startsWith("application/json")
+          ? Uint8Array.from(atob((await request.json()).data), c => c.charCodeAt(0)).buffer
+          : await request.arrayBuffer();
+        if (!config?.members.some(m => m.login === login) || !/^[a-f0-9]{64}$/.test(revision || "") || !/^\d{1,2}$/.test(index || "") || !bytes.byteLength || bytes.byteLength > 65536) return json({ error: "INVALID_AVATAR_PART" }, 400);
+        await s.put(`avatar-upload:${login}:${revision}:${index}`, bytes);
+        return json({ saved: true });
+      }
       if (path.startsWith("/admin/avatar/") && request.method === "POST") {
         const login = path.slice("/admin/avatar/".length), config = await s.get("config");
         if (!config || !config.members.some(m => m.login === login)) return json({ error: "UNKNOWN_MEMBER" }, 400);
-        const bytes = await request.arrayBuffer();
+        let bytes, upload;
+        if (request.headers.get("Content-Type")?.startsWith("application/json")) {
+          upload = await request.json();
+          if (upload.sourceUrl) {
+            const url = new URL(upload.sourceUrl);
+            if (url.protocol !== "https:" || url.hostname !== "www.figma.com" || !/^\/api\/mcp\/asset\/[a-f0-9-]+\.png$/.test(url.pathname)) return json({ error: "INVALID_ASSET_SOURCE" }, 400);
+            const asset = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(20000) });
+            if (!asset.ok || !asset.headers.get("Content-Type")?.includes("image/png")) return json({ error: "ASSET_DOWNLOAD_FAILED", status: asset.status }, 502);
+            bytes = await asset.arrayBuffer();
+            upload = null;
+          } else {
+          if (!/^[a-f0-9]{64}$/.test(upload.revision || "") || !Number.isInteger(upload.parts) || upload.parts < 1 || upload.parts > 64) return json({ error: "INVALID_AVATAR_UPLOAD" }, 400);
+          const chunks = [];
+          for (let i = 0; i < upload.parts; i++) {
+            const chunk = await s.get(`avatar-upload:${login}:${upload.revision}:${i}`);
+            if (!chunk) return json({ error: "MISSING_AVATAR_PART", part: i }, 400);
+            chunks.push(new Uint8Array(chunk));
+          }
+          const merged = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+          let offset = 0;
+          for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.length; }
+          bytes = merged.buffer;
+          }
+        } else bytes = await request.arrayBuffer();
         if (bytes.byteLength > 3 * 1024 * 1024 || new Uint8Array(bytes)[0] !== 137) return json({ error: "INVALID_AVATAR" }, 400);
+        const revision = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(b => b.toString(16).padStart(2, "0")).join("");
+        if (upload && revision !== upload.revision) return json({ error: "AVATAR_CHECKSUM_MISMATCH" }, 400);
         await s.put(`avatar:${login}`, bytes);
-        await s.put(`avatar-meta:${login}`, { bytes: bytes.byteLength });
+        await s.put(`avatar-meta:${login}`, { bytes: bytes.byteLength, revision });
+        if (upload) for (let i = 0; i < upload.parts; i++) await s.delete(`avatar-upload:${login}:${revision}:${i}`);
         return json({ saved: true, login });
       }
       if (path === "/admin/activate" && request.method === "POST") {
@@ -120,8 +166,9 @@ export class BirthdayEngine {
     const members = new Map((config?.members || []).map(m => [m.login, m]));
     const pendingTitles = [...events.values()].filter(e => e.chatId && members.has(e.login) && e.title !== formatEvent(members.get(e.login), e.birthday).title).length;
     const pendingMessages = [...deliveries.values()].filter(d => d.status === "sent" && d.messageId && !d.presentationUnavailable && events.get(`event:${d.eventKey}`)?.text !== d.presentationText).length;
+    const pendingAvatars = [...events.values()].filter(e => e.chatId && members.has(e.login) && assets.get(`avatar-meta:${e.login}`)?.revision && e.avatarRevision !== assets.get(`avatar-meta:${e.login}`).revision).length;
     return { build: BUILD, presentation: { enabled: Boolean(config?.presentationEnabled), handles: (config?.members || []).filter(m => m.telegramUsername).length, pendingTitles, pendingMessages }, running: this.running, workStage: await s.get("work-stage"), lastRestart: await s.get("last-restart"), enabled: Boolean(config?.enabled), importedAt: config?.importedAt, activatedAt: config?.activatedAt,
-      members: config?.members.length || 0, avatars: assets.size, activeSubscribers: [...subscribers.values()].filter(x => x.active).length,
+      members: config?.members.length || 0, avatars: [...assets.keys()].filter(key => members.has(key.slice("avatar-meta:".length))).length, avatarSync: { enabled: Boolean(config?.avatarSyncEnabled), pending: pendingAvatars, error: await s.get("avatar-sync-error") }, activeSubscribers: [...subscribers.values()].filter(x => x.active).length,
       events: [...events.values()].map(({ accessHash, inviteUrl, text, ...rest }) => rest), deliveries: counts,
       queuedUpdates: [...updates.values()].filter(x => x.status === "queued").length,
       failedUpdates: [...updates.values()].filter(x => ["failed", "processing"].includes(x.status)).length,
@@ -247,7 +294,8 @@ export class BirthdayEngine {
         if (e.code === 429) break;
       }
     }
-    if (!pendingTitles.length || Date.now() < (await s.get("flood-until") || 0)) return false;
+    if (Date.now() < (await s.get("flood-until") || 0)) return false;
+    if (!pendingTitles.length) return this.syncAvatars(config, events);
     // Current birthdays first; at most one account mutation per tick.
     pendingTitles.sort((a, b) => Number(a.event.birthday < moscowDate()) - Number(b.event.birthday < moscowDate()) || a.event.birthday.localeCompare(b.event.birthday));
     const { event, title } = pendingTitles[0];
@@ -257,6 +305,33 @@ export class BirthdayEngine {
     } catch (e) {
       if (e.seconds) await s.put("flood-until", Date.now() + (e.seconds + 2) * 1000);
       await s.put("presentation-error", { event: event.key, at: new Date().toISOString(), ...safeError(e, this.env) });
+    }
+    return true;
+  }
+  async syncAvatars(config, events) {
+    if (!config.avatarSyncEnabled) return false;
+    const s = this.ctx.storage, pending = [];
+    const allowed = new Set(config.members.map(m => m.login));
+    for (const event of events.values()) {
+      if (!event.chatId || !allowed.has(event.login)) continue;
+      const meta = await s.get(`avatar-meta:${event.login}`);
+      if (meta?.revision && event.avatarRevision !== meta.revision && (event.avatarRetryAt || 0) <= Date.now()) pending.push({ event, meta });
+    }
+    pending.sort((a, b) => Number(a.event.birthday < moscowDate()) - Number(b.event.birthday < moscowDate()) || a.event.birthday.localeCompare(b.event.birthday));
+    if (!pending.length) return false;
+    const { event, meta } = pending[0];
+    try {
+      await s.put("work-stage", { stage: "avatar-sync", event: event.key, at: new Date().toISOString() });
+      const photo = await this.connect(this.env, async telegram => {
+        await telegram.owner();
+        return telegram.photo(event, await s.get(`avatar:${event.login}`), event.login);
+      });
+      await s.put(`event:${event.key}`, { ...event, avatarSet: true, avatarRevision: meta.revision, avatarPhotoId: photo?.photoId, avatarRetryAt: null });
+      await s.put("avatar-sync-error", null);
+    } catch (e) {
+      if (e.seconds) await s.put("flood-until", Date.now() + (e.seconds + 2) * 1000);
+      await s.put(`event:${event.key}`, { ...event, avatarRetryAt: Date.now() + (e.seconds || 60) * 1000 });
+      await s.put("avatar-sync-error", { event: event.key, at: new Date().toISOString(), ...safeError(e, this.env) });
     }
     return true;
   }
@@ -287,10 +362,10 @@ export class BirthdayEngine {
       }
       if (!event.avatarSet) {
         await s.put("work-stage", { stage: "avatar", event: event.key, at: new Date().toISOString() });
-        await telegram.photo(event, avatar, event.login, async (part, parts) => {
+        const photo = await telegram.photo(event, avatar, event.login, async (part, parts) => {
           await s.put("work-stage", { stage: "avatar-upload", event: event.key, part, parts, at: new Date().toISOString() });
         });
-        event = { ...event, avatarSet: true };
+        event = { ...event, avatarSet: true, avatarRevision: (await s.get(`avatar-meta:${event.login}`))?.revision, avatarPhotoId: photo?.photoId };
         await s.put(`event:${event.key}`, event);
       }
       if (!event.inviteUrl) {

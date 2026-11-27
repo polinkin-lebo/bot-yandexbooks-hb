@@ -1,5 +1,6 @@
 import { readFile, writeFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
+import { createHash } from "node:crypto";
 const secrets = JSON.parse(await readFile(new URL("../private/production-secrets.json", import.meta.url)));
 const base = "https://yandexbooks-hb.polina-a-k.workers.dev";
 const action = process.argv[2];
@@ -19,21 +20,39 @@ if (action === "handles") {
   console.log(await admin("handles", "POST", await readFile(new URL("../private/staff-handles.json", import.meta.url))));
 } else if (action === "import") {
   console.log(await admin("import", "POST", await readFile(new URL("../private/production-import.json", import.meta.url))));
+} else if (action === "avatars-remote") {
+  const members = JSON.parse(await readFile(resolve(process.argv[3])));
+  let done = 0;
+  for (const member of members) {
+    for (let attempt = 0; ; attempt++) {
+      try { await admin(`avatar/${member.login}`, "POST", JSON.stringify({ sourceUrl: member.url })); break; }
+      catch (error) { if (attempt >= 2) throw error; }
+    }
+    console.log(`Avatars fetched: ${++done}/${members.length}`);
+  }
 } else if (action === "avatars") {
   const source = resolve(process.argv[3]);
   const payload = JSON.parse(await readFile(new URL("../private/production-import.json", import.meta.url)));
-  const current = await admin("status");
-  const members = payload.members.filter(m => m.birthday);
+  const files = new Set(await readdir(source));
+  const members = files.has("manifest.json") ? JSON.parse(await readFile(resolve(source, "manifest.json"))) : payload.members.filter(m => m.birthday);
+  if (new Set(members.map(m => m.login)).size !== members.length) throw new Error("Duplicate avatar login");
   let at = 0, done = 0;
   async function upload() {
     while (at < members.length) {
       const member = members[at++];
-      await admin(`avatar/${encodeURIComponent(member.login)}`, "POST", await readFile(resolve(source, `${member.login}.png`)), "image/png");
+      const bytes = await readFile(resolve(source, `${member.login}.png`));
+      const revision = createHash("sha256").update(bytes).digest("hex");
+      const partSize = 16 * 1024, parts = Math.ceil(bytes.length / partSize);
+      for (let i = 0; i < parts; i++) await admin(`avatar-part/${member.login}/${revision}/${i}`, "POST", JSON.stringify({ data: bytes.subarray(i * partSize, (i + 1) * partSize).toString("base64") }));
+      await admin(`avatar/${member.login}`, "POST", JSON.stringify({ revision, parts }));
       done++;
       if (done % 10 === 0 || done === members.length) console.log(`Avatars migrated: ${done}/${members.length}`);
     }
   }
-  await Promise.all([upload(), upload(), upload()]);
+  await upload();
+} else if (action === "avatar-rollout") {
+  const manifest = JSON.parse(await readFile(resolve(process.argv[3], "manifest.json")));
+  console.log(await admin("avatar-rollout", "POST", JSON.stringify({ logins: manifest.map(m => m.login) })));
 } else if (action === "webhook") {
   const me = await bot("getMe");
   if (me.username !== "yandexbooks_hb_bot") throw new Error("Wrong bot; aborting");
@@ -57,4 +76,4 @@ if (action === "handles") {
   const result = await admin("status");
   await writeFile(new URL("../private/production-status.json", import.meta.url), JSON.stringify(result, null, 2), { mode: 0o600 });
   console.log(JSON.stringify(result, null, 2));
-} else throw new Error("Actions: import | avatars PATH | webhook | webhook-status | activate | wake | pause | backup | status");
+} else throw new Error("Actions: import | avatars PATH | avatar-rollout PATH | handles | webhook | webhook-status | activate | wake | pause | backup | status");

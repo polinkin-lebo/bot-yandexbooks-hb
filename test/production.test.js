@@ -13,6 +13,7 @@ function fixture(members = [MEMBER]) {
     async get(k) { return structuredClone(data.get(k)); },
     async put(k, v) { if (typeof k === "object") { for (const [a, b] of Object.entries(k)) data.set(a, structuredClone(b)); } else data.set(k, structuredClone(v)); },
     async list({ prefix }) { return new Map([...data].filter(([k]) => k.startsWith(prefix)).sort()); },
+    async delete(k) { return data.delete(k); },
     async getAlarm() { return alarm; }, async setAlarm(v) { alarm = v; },
   };
   const env = { TEST_ADMIN_TOKEN: "a".repeat(48), WEBHOOK_SECRET: "w".repeat(48), BOT_TOKEN: "not-real", OWNER_TELEGRAM_ID: "1" };
@@ -32,6 +33,75 @@ function fixture(members = [MEMBER]) {
   for (const m of members) data.set(`avatar:${m.login}`, new ArrayBuffer(10));
   return { engine, storage, data, calls, groups, telegram, env };
 }
+test("chunked avatar upload verifies checksum before replacing an existing image", async () => {
+  const f = fixture(), bytes = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
+  const revision = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(b => b.toString(16).padStart(2, "0")).join("");
+  const post = (path, body, type) => f.engine.fetch(new Request(`https://example.test/admin/${path}`, { method: "POST", headers: { Authorization: `Bearer ${f.env.TEST_ADMIN_TOKEN}`, "Content-Type": type }, body }));
+  assert.equal((await post(`avatar/${MEMBER.login}`, JSON.stringify({ revision, parts: 2 }), "application/json")).status, 400);
+  for (let i = 0; i < 2; i++) assert.equal((await post(`avatar-part/${MEMBER.login}/${revision}/${i}`, JSON.stringify({ data: Buffer.from(bytes.slice(i * 4, (i + 1) * 4)).toString("base64") }), "application/json")).status, 200);
+  assert.equal((await post(`avatar/${MEMBER.login}`, JSON.stringify({ revision, parts: 2 }), "application/json")).status, 200);
+  assert.deepEqual(new Uint8Array(f.data.get(`avatar:${MEMBER.login}`)), bytes);
+  assert.equal(f.data.get(`avatar-meta:${MEMBER.login}`).revision, revision);
+  assert.equal((await f.storage.list({ prefix: "avatar-upload:" })).size, 0);
+});
+test("remote avatar import accepts only Figma PNG assets and preserves exact bytes", async () => {
+  const f = fixture(), originalFetch = globalThis.fetch;
+  const post = sourceUrl => f.engine.fetch(new Request(`https://example.test/admin/avatar/${MEMBER.login}`, { method: "POST", headers: { Authorization: `Bearer ${f.env.TEST_ADMIN_TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ sourceUrl }) }));
+  const before = f.data.get(`avatar:${MEMBER.login}`);
+  assert.equal((await post("https://example.com/avatar.png")).status, 400);
+  assert.deepEqual(f.data.get(`avatar:${MEMBER.login}`), before);
+  const bytes = new Uint8Array([137, 80, 78, 71, 9]);
+  globalThis.fetch = async (_url, options) => { assert.equal(options.redirect, "manual"); return new Response(bytes, { headers: { "Content-Type": "image/png" } }); };
+  try {
+    assert.equal((await post("https://www.figma.com/api/mcp/asset/1234-abcd.png")).status, 200);
+    assert.deepEqual(new Uint8Array(f.data.get(`avatar:${MEMBER.login}`)), bytes);
+    assert.equal(f.data.get(`avatar-meta:${MEMBER.login}`).revision.length, 64);
+  } finally { globalThis.fetch = originalFetch; }
+});
+test("avatar rollout updates past chats once without sending reminders or creating groups", async () => {
+  const f = fixture();
+  const event = { ...formatEvent(MEMBER, "2026-10-02"), key: "test-person:2026", login: MEMBER.login, birthday: "2026-10-02", chatId: "100", avatarSet: true, inviteUrl: "https://t.me/+old" };
+  f.data.set("config", { ...f.data.get("config"), presentationEnabled: true, avatarSyncEnabled: true });
+  f.data.set(`event:${event.key}`, event);
+  f.data.set(`avatar-meta:${MEMBER.login}`, { revision: "new-image" });
+  f.data.set(`delivery:${event.key}:1`, { eventKey: event.key, status: "sent", userId: 1 });
+  let photos = 0;
+  f.telegram.photo = async () => { photos++; return { photoId: "500" }; };
+  await f.engine.tick(f.data.get("config"), "2026-11-27");
+  await f.engine.tick(f.data.get("config"), "2026-11-27");
+  assert.equal(photos, 1);
+  assert.equal(f.data.get(`event:${event.key}`).avatarRevision, "new-image");
+  assert.equal(f.data.get(`event:${event.key}`).avatarPhotoId, "500");
+  assert.equal(f.groups.length, 0);
+  assert.equal(f.calls.length, 0);
+  assert.equal((await f.engine.status()).avatarSync.pending, 0);
+});
+test("avatar flood wait retains old version and retries after the saved wait", async () => {
+  const f = fixture();
+  const event = { ...formatEvent(MEMBER, "2026-10-02"), key: "test-person:2026", login: MEMBER.login, birthday: "2026-10-02", chatId: "100", avatarSet: true };
+  f.data.set(`event:${event.key}`, event);
+  f.data.set(`avatar-meta:${MEMBER.login}`, { revision: "new-image" });
+  const config = { ...f.data.get("config"), presentationEnabled: true, avatarSyncEnabled: true };
+  let photos = 0;
+  f.telegram.photo = async () => { photos++; throw Object.assign(new Error("FLOOD_WAIT"), { seconds: 120 }); };
+  await f.engine.syncPresentation(config);
+  await f.engine.syncPresentation(config);
+  assert.equal(photos, 1);
+  assert.equal(f.data.get(`event:${event.key}`).avatarRevision, undefined);
+  assert.ok(f.data.get("flood-until") > Date.now());
+});
+test("roster rollout requires all versioned avatars and retains subscriptions and delivery history", async () => {
+  const removed = { ...MEMBER, login: "former" }, f = fixture([MEMBER, removed]);
+  f.data.set("delivery:old:1", { status: "sent" });
+  const request = () => new Request("https://example.test/admin/avatar-rollout", { method: "POST", headers: { Authorization: `Bearer ${f.env.TEST_ADMIN_TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ logins: [MEMBER.login] }) });
+  assert.equal((await f.engine.fetch(request())).status, 400);
+  assert.equal(f.data.get("config").members.length, 2);
+  f.data.set(`avatar-meta:${MEMBER.login}`, { revision: "ready" });
+  assert.equal((await f.engine.fetch(request())).status, 200);
+  assert.deepEqual(f.data.get("config").members.map(m => m.login), [MEMBER.login]);
+  assert.equal(f.data.get("subscriber:1").active, true);
+  assert.equal(f.data.get("delivery:old:1").status, "sent");
+});
 test("Moscow date changes at local midnight, not UTC midnight", () => {
   assert.equal(moscowDate(new Date("2026-11-27T21:01:00Z")), "2026-11-28");
 });
