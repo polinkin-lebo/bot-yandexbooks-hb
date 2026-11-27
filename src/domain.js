@@ -13,7 +13,7 @@ export function formatEvent(member, birthday) {
   const mention = username ? ` @${username}` : "";
   return { key: `${member.login}:${year}`, login: member.login, birthday,
     title: `др ${name} | ${day} ${SHORT[month]}`,
-    text: `${name}${mention} празднует свой день рождения ${day} ${MONTHS[month]}\nЕсли хочешь поздравить его и поучаствовать в подарке, добавься в группу` };
+    text: `${name}${mention} празднует свой день рождения ${day} ${MONTHS[month]}\nЕсли хочешь поздравить его/ее и поучаствовать в подарке, добавься в группу` };
 }
 export function moscowDate(now = new Date()) {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
