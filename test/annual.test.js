@@ -142,7 +142,7 @@ test("missed ten-day date is not backfilled with an incorrect countdown", async 
   assert.equal(reminderSlot("2027-02-28", "2027-02-25"), 3);
 });
 test("ten-day text uses Staff gender, other supplied texts stay exact", () => {
-  assert.equal(groupReminderText(MEMBER, 10), "через 10 дней Маша Примерова празднует свой день рождения! пора подумать о том, что ее может порадовать");
+  assert.equal(groupReminderText(MEMBER, 10), "через 10 дней Маша празднует свой день рождения! пора подумать о том, что ее может порадовать");
   assert.match(groupReminderText({ ...MEMBER, gender: "male" }, 10), /что его может порадовать$/);
   assert.equal(groupReminderText(MEMBER, 3), "осталось всего 3 дня до даты Х, а это напоминалка о том, что пора позаботиться о поздравлении");
   assert.equal(groupReminderText(MEMBER, 0), "Ура! День рождения настал! не забудьте поздравить именинника!");
