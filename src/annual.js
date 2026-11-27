@@ -134,16 +134,16 @@ export class AnnualChats {
         if (isParticipant(member)) { await this.s.put(key, { eventKey: event.key, userId: sub.userId, status: "member", checkedAt: new Date().toISOString() }); continue; }
       } catch (error) {
         // Unknown membership must never cause a private invitation to an existing participant.
-        await this.s.put(key, { eventKey: event.key, userId: sub.userId, status: "retry", retryAt: Date.now() + (error.retryAfter || 60) * 1000, error: safeError(error, this.e.env) });
+        await this.s.put(key, { ...old, eventKey: event.key, userId: sub.userId, status: "retry", retryAt: Date.now() + (error.retryAfter || 60) * 1000, error: safeError(error, this.e.env) });
         continue;
       }
-      await this.s.put(key, { eventKey: event.key, userId: sub.userId, status: "sending", at: new Date().toISOString() });
+      await this.s.put(key, { ...old, eventKey: event.key, userId: sub.userId, status: "sending", at: new Date().toISOString() });
       try {
-        const keyboard = reminderKeyboard(event), sent = await this.e.bot.send(sub.userId, event.text, keyboard);
-        await this.s.put(key, { eventKey: event.key, userId: sub.userId, status: "sent", messageId: sent.message_id, presentationText: event.text, keyboard });
+        const keyboard = reminderKeyboard(event), sent = await this.e.sendInvitation(sub.userId, event, keyboard, key);
+        await this.s.put(key, { ...await this.s.get(key), eventKey: event.key, userId: sub.userId, status: "sent", messageId: sent.message_id, presentationText: event.text, keyboard });
       } catch (error) {
         const retry = error.code === 429;
-        await this.s.put(key, { eventKey: event.key, userId: sub.userId, status: retry ? "retry" : error.code < 500 ? "failed" : "uncertain", retryAt: retry ? Date.now() + (error.retryAfter || 60) * 1000 : null, error: safeError(error, this.e.env) });
+        await this.s.put(key, { ...await this.s.get(key), eventKey: event.key, userId: sub.userId, status: retry ? "retry" : error.code < 500 ? "failed" : "uncertain", retryAt: retry ? Date.now() + (error.retryAfter || 60) * 1000 : null, error: safeError(error, this.e.env) });
         if (error.code === 403) await this.s.put(`subscriber:${sub.userId}`, { ...sub, active: false });
         if (!retry && !error.code) await this.e.alert("Ответ Telegram о личном приглашении не подтверждён. Повторная отправка заблокирована, чтобы не создать дубль.", `annual-delivery:${event.key}:${sub.userId}`);
       }

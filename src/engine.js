@@ -38,6 +38,19 @@ export class BirthdayEngine {
       }
       if (!same(request.headers.get("Authorization"), `Bearer ${this.env.TEST_ADMIN_TOKEN || ""}`) || !this.env.TEST_ADMIN_TOKEN) return json({ error: "Unauthorized" }, 401);
       if (path === "/admin/status" && request.method === "GET") return json(await this.status());
+      if (path === "/admin/preview-invitation" && request.method === "POST") {
+        const { login, previewId } = await request.json(), config = await s.get("config");
+        if (!/^[a-z0-9-]{1,64}$/.test(previewId || "") || !config?.members.some(m => m.login === login)) return json({ error: "INVALID_PREVIEW" }, 400);
+        const event = [...(await s.list({ prefix: `event:${login}:` })).values()].sort((a, b) => b.key.localeCompare(a.key))[0];
+        if (!event?.inviteUrl) return json({ error: "NO_EXISTING_INVITATION" }, 400);
+        const key = `preview:${previewId}`, old = await s.get(key);
+        if (old) return json({ status: old.status, portraitMessageId: old.portraitMessageId, messageId: old.messageId });
+        await s.put(key, { status: "sending" });
+        const sent = await this.sendInvitation(this.env.OWNER_TELEGRAM_ID, event, reminderKeyboard(event), key);
+        const result = { ...await s.get(key), status: "sent", messageId: sent.message_id };
+        await s.put(key, result);
+        return json(result);
+      }
       if (path === "/admin/annual" && request.method === "POST") {
         if (this.running) return json({ error: "TICK_IN_PROGRESS_TRY_LATER" }, 409);
         const config = await s.get("config"), data = await request.json();
@@ -89,7 +102,7 @@ export class BirthdayEngine {
       }
       if (path === "/admin/backup" && request.method === "GET") {
         const data = {};
-        for (const prefix of ["event:", "delivery:", "subscriber:", "update:", "avatar-meta:", "group:", "group-reminder:", "join-request:"]) data[prefix] = Object.fromEntries(await s.list({ prefix }));
+        for (const prefix of ["event:", "delivery:", "subscriber:", "update:", "avatar-meta:", "group:", "group-reminder:", "join-request:", "portrait-meta:"]) data[prefix] = Object.fromEntries(await s.list({ prefix }));
         return json({ at: new Date().toISOString(), bookmark: await s.getCurrentBookmark(), config: await s.get("config"), data });
       }
       if (path === "/admin/pause" && request.method === "POST") {
@@ -419,21 +432,39 @@ export class BirthdayEngine {
       // Read the subscription again, since /stop may arrive during a tick.
       if (!(await s.get(`subscriber:${sub.userId}`))?.active) continue;
       attempted++;
-      const row = { eventKey: event.key, userId: sub.userId, status: "sending", at: new Date().toISOString() };
+      const row = { ...old, eventKey: event.key, userId: sub.userId, status: "sending", at: new Date().toISOString() };
       await s.put(key, row);
       try {
-        const sent = await this.bot.send(sub.userId, event.text, reminderKeyboard(event));
-        await s.put(key, { ...row, status: "sent", messageId: sent.message_id, presentationText: event.text, keyboard: reminderKeyboard(event) });
+        const sent = await this.sendInvitation(sub.userId, event, reminderKeyboard(event), key);
+        await s.put(key, { ...row, ...await s.get(key), status: "sent", messageId: sent.message_id, presentationText: event.text, keyboard: reminderKeyboard(event) });
       } catch (e) {
         if (e instanceof BotError && e.code === 429) {
-          await s.put(key, { ...row, status: "retry", retryAt: Date.now() + (e.retryAfter || 30) * 1000 });
+          await s.put(key, { ...row, ...await s.get(key), status: "retry", retryAt: Date.now() + (e.retryAfter || 30) * 1000 });
           break;
         }
-        await s.put(key, { ...row, status: e instanceof BotError && e.code < 500 ? "failed" : "uncertain", error: safeError(e, this.env) });
+        await s.put(key, { ...row, ...await s.get(key), status: e instanceof BotError && e.code < 500 ? "failed" : "uncertain", error: safeError(e, this.env) });
         if (e.code === 403) await s.put(`subscriber:${sub.userId}`, { ...sub, active: false });
         else await this.alert("Ответ Telegram об отправке одного напоминания не подтверждён. Автоповтор отключён, чтобы не прислать дубль.", `delivery:${event.key}:${sub.userId}`);
       }
     }
+  }
+  async sendInvitation(userId, event, keyboard, deliveryKey) {
+    const s = this.ctx.storage;
+    const delivery = await s.get(deliveryKey);
+    if (this.env.PORTRAITS && !delivery?.portraitMessageId) {
+      const asset = await this.env.PORTRAITS.fetch(`https://portraits.internal/${encodeURIComponent(event.login)}.webp`);
+      if (!asset.ok || !asset.headers.get("Content-Type")?.includes("image/webp")) throw new Error("MISSING_STAFF_PORTRAIT");
+      const bytes = await asset.arrayBuffer();
+      const revision = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(b => b.toString(16).padStart(2, "0")).join("");
+      const meta = await s.get(`portrait-meta:${event.login}`);
+      const portrait = meta?.revision === revision && meta.fileId
+        ? await this.bot.call("sendSticker", { chat_id: userId, sticker: meta.fileId })
+        : await this.bot.sticker(userId, bytes, event.login);
+      if (!portrait.sticker?.file_id) throw new Error("PORTRAIT_NOT_RECOGNIZED");
+      await s.put(deliveryKey, { ...delivery, portraitMessageId: portrait.message_id });
+      await s.put(`portrait-meta:${event.login}`, { revision, fileId: portrait.sticker.file_id });
+    }
+    return this.bot.send(userId, event.text, keyboard);
   }
   async alert(text, key) {
     const name = `alert:${key}`, old = await this.ctx.storage.get(name);

@@ -23,4 +23,17 @@ export class BotAPI {
   send(userId, text, keyboard, entities) {
     return this.call("sendMessage", { chat_id: userId, text, ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}), ...(entities ? { entities } : {}) });
   }
+  async sticker(userId, bytes, name = "portrait") {
+    const form = new FormData();
+    form.set("chat_id", String(userId));
+    form.set("sticker", new Blob([bytes], { type: "image/webp" }), `${name}.webp`);
+    let payload;
+    try {
+      const response = await fetch(`https://api.telegram.org/bot${this.token}/sendSticker`, { method: "POST", body: form, signal: AbortSignal.timeout(12000) });
+      payload = await response.json();
+    } catch { throw new Error("BOT_RESPONSE_UNCERTAIN"); }
+    if (!payload.ok) throw new BotError("sendSticker", payload);
+    if (!payload.result?.sticker) throw new Error("PORTRAIT_NOT_RECOGNIZED");
+    return payload.result;
+  }
 }

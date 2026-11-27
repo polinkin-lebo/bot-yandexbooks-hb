@@ -5,6 +5,42 @@ import { formatEvent } from "../src/domain.js";
 import { botChatId, groupReminderText, isParticipant, moscowHour, reminderSlot } from "../src/annual.js";
 
 const MEMBER = { login: "masha", displayName: "Маша Примерова", birthday: "12-02", gender: "female" };
+function portraits(f) {
+  f.engine.env.PORTRAITS = { async fetch() { return new Response(new Uint8Array([1, 2, 3]), { headers: { "Content-Type": "image/webp" } }); } };
+  f.engine.bot.sticker = async userId => { f.calls.push({ method: "portrait", userId }); return { message_id: 555, sticker: { file_id: "cached-portrait" } }; };
+}
+
+test("circular Staff portrait precedes the private invitation and preserves buttons", async () => {
+  const f = fixture({ memberStatus: "left" }); portraits(f);
+  await f.tick("2026-11-23");
+  const privateCalls = f.calls.filter(c => c.userId === 1);
+  assert.deepEqual(privateCalls.map(c => c.method), ["portrait", "sendMessage"]);
+  assert.match(privateCalls[1].text, /Маша Примерова празднует свой день рождения/);
+  assert.equal(privateCalls[1].keyboard[0][0].text, "Добавиться");
+  assert.equal(f.data.get("delivery:masha:2026:1").portraitMessageId, 555);
+});
+test("group participants get neither portrait nor private invitation", async () => {
+  const f = fixture(); portraits(f); await f.tick("2026-11-23");
+  assert.equal(f.calls.some(c => c.userId === 1), false);
+});
+test("rate-limited invitation retries the text without duplicating its portrait", async () => {
+  const f = fixture({ memberStatus: "left" }); portraits(f);
+  const send = f.engine.bot.send; let attempts = 0;
+  f.engine.bot.send = async (...args) => { if (attempts++ === 0) throw Object.assign(Error("limit"), { code: 429, retryAfter: 1 }); return send(...args); };
+  await f.tick("2026-11-23");
+  f.data.get("delivery:masha:2026:1").retryAt = 0;
+  await f.tick("2026-11-23");
+  assert.equal(f.calls.filter(c => c.method === "portrait").length, 1);
+  assert.equal(f.data.get("delivery:masha:2026:1").status, "sent");
+});
+test("uncertain portrait delivery is not repeated and blocks invitation text", async () => {
+  const f = fixture({ memberStatus: "left" }); portraits(f); let attempts = 0;
+  f.engine.bot.sticker = async () => { attempts++; throw Error("BOT_RESPONSE_UNCERTAIN"); };
+  await f.tick("2026-11-23"); await f.tick("2026-11-23");
+  assert.equal(attempts, 1);
+  assert.equal(f.data.get("delivery:masha:2026:1").status, "uncertain");
+  assert.equal(f.calls.some(c => c.keyboard), false);
+});
 function fixture({ group = true, memberStatus = "member" } = {}) {
   const data = new Map(), calls = [], creations = [], preparations = [];
   const storage = {
