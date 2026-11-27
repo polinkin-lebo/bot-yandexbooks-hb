@@ -21,6 +21,7 @@ domain = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = domain
 spec.loader.exec_module(domain)
 members = domain.load_members(source / "birthdays.json")
+raw_members = {m["login"]: m for m in json.loads((source / "birthdays.json").read_text())["members"]}
 by_login = {m.login: m for m in members}
 db = sqlite3.connect((source / "data/bot.sqlite3").as_uri() + "?mode=ro", uri=True)
 db.row_factory = sqlite3.Row
@@ -33,7 +34,7 @@ for row in db.execute("select * from events"):
                    "createStarted": bool(row["create_started"]), "avatarSet": bool(row["avatar_set"])})
 offset = db.execute("select value from settings where key='offset'").fetchone()
 payload = {
-    "members": [{"login": m.login, "displayName": m.display_name, "birthday": m.birthday} for m in members],
+    "members": [{"login": m.login, "displayName": m.display_name, "birthday": m.birthday, "telegramUsername": raw_members[m.login].get("telegram_username")} for m in members],
     "events": events,
     "subscribers": [{"userId": r["user_id"], "active": bool(r["active"])} for r in db.execute("select * from subscribers")],
     "deliveries": [{"eventKey": r["event_key"], "userId": r["user_id"], "status": r["status"], "messageId": r["message_id"]} for r in db.execute("select * from deliveries")],

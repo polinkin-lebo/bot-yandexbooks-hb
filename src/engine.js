@@ -1,5 +1,5 @@
 import { BotAPI, BotError } from "./bot-api.js";
-import { dueEvents, moscowDate, START_TEXT, SUBSCRIBED_TEXT, START_KEYBOARD, reminderKeyboard } from "./domain.js";
+import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, SUBSCRIBED_TEXT, START_KEYBOARD, reminderKeyboard } from "./domain.js";
 import { withTelegram, safeError } from "./telegram.js";
 import { BUILD, json, same } from "./common.js";
 
@@ -37,6 +37,21 @@ export class BirthdayEngine {
       }
       if (!same(request.headers.get("Authorization"), `Bearer ${this.env.TEST_ADMIN_TOKEN || ""}`) || !this.env.TEST_ADMIN_TOKEN) return json({ error: "Unauthorized" }, 401);
       if (path === "/admin/status" && request.method === "GET") return json(await this.status());
+      if (path === "/admin/handles" && request.method === "POST") {
+        if (this.running) return json({ error: "TICK_IN_PROGRESS_TRY_LATER" }, 409);
+        const config = await s.get("config"), data = await request.json();
+        if (!config || !Array.isArray(data.handles)) return json({ error: "INVALID_HANDLES" }, 400);
+        const allowed = new Set(config.members.map(m => m.login));
+        if (new Set(data.handles.map(m => m.login)).size !== data.handles.length || data.handles.some(m => !allowed.has(m.login) || (m.telegramUsername && !telegramUsername(m.telegramUsername)))) return json({ error: "INVALID_HANDLES" }, 400);
+        const byLogin = new Map(data.handles.map(m => [m.login, telegramUsername(m.telegramUsername)]));
+        for (const row of data.deliveryKeyboards || []) {
+          const key = `delivery:${row.eventKey}:${row.userId}`, old = await s.get(key);
+          if (old?.status === "sent") await s.put(key, { ...old, keyboard: row.keyboard, skipped: !row.keyboard?.length });
+        }
+        await s.put("config", { ...config, presentationEnabled: true, handlesUpdatedAt: new Date().toISOString(), members: config.members.map(m => byLogin.has(m.login) ? { ...m, telegramUsername: byLogin.get(m.login) } : m) });
+        await this.wake();
+        return json({ updated: data.handles.length });
+      }
       if (path === "/admin/restart" && request.method === "POST") {
         await s.put("last-restart", new Date().toISOString());
         await s.setAlarm(Date.now() + 1000);
@@ -102,7 +117,10 @@ export class BirthdayEngine {
     const [events, deliveries, subscribers, updates, assets] = await Promise.all(["event:", "delivery:", "subscriber:", "update:", "avatar-meta:"].map(prefix => s.list({ prefix })));
     const counts = {};
     for (const d of deliveries.values()) counts[d.status] = (counts[d.status] || 0) + 1;
-    return { build: BUILD, running: this.running, workStage: await s.get("work-stage"), lastRestart: await s.get("last-restart"), enabled: Boolean(config?.enabled), importedAt: config?.importedAt, activatedAt: config?.activatedAt,
+    const members = new Map((config?.members || []).map(m => [m.login, m]));
+    const pendingTitles = [...events.values()].filter(e => e.chatId && members.has(e.login) && e.title !== formatEvent(members.get(e.login), e.birthday).title).length;
+    const pendingMessages = [...deliveries.values()].filter(d => d.status === "sent" && d.messageId && !d.presentationUnavailable && events.get(`event:${d.eventKey}`)?.text !== d.presentationText).length;
+    return { build: BUILD, presentation: { enabled: Boolean(config?.presentationEnabled), handles: (config?.members || []).filter(m => m.telegramUsername).length, pendingTitles, pendingMessages }, running: this.running, workStage: await s.get("work-stage"), lastRestart: await s.get("last-restart"), enabled: Boolean(config?.enabled), importedAt: config?.importedAt, activatedAt: config?.activatedAt,
       members: config?.members.length || 0, avatars: assets.size, activeSubscribers: [...subscribers.values()].filter(x => x.active).length,
       events: [...events.values()].map(({ accessHash, inviteUrl, text, ...rest }) => rest), deliveries: counts,
       queuedUpdates: [...updates.values()].filter(x => x.status === "queued").length,
@@ -154,6 +172,8 @@ export class BirthdayEngine {
         catch (e) { if (e.code !== 400) throw e; } // Expired callback must not undo a saved subscription.
         await this.bot.send(id, action === "subscribe" ? SUBSCRIBED_TEXT : "Хорошо, не буду присылать напоминания. Если передумаешь, нажми /start");
       } else if (action.startsWith("skip:")) {
+        const key = `delivery:${action.slice(5)}:${id}`, old = await s.get(key);
+        if (old) await s.put(key, { ...old, skipped: true, keyboard: [] });
         await this.bot.call("answerCallbackQuery", { callback_query_id: query.id, text: "Хорошо, в другой раз." });
         await this.bot.call("editMessageReplyMarkup", { chat_id: id, message_id: message.message_id, reply_markup: { inline_keyboard: [] } });
       }
@@ -173,7 +193,7 @@ export class BirthdayEngine {
   async tick(config, today = moscowDate()) {
     const s = this.ctx.storage;
     const due = dueEvents(config.members, today);
-    let groupWorked = false;
+    let groupWorked = await this.syncPresentation(config);
     for (const candidate of due) {
       let event = await s.get(`event:${candidate.key}`) || { ...candidate, createStarted: false, avatarSet: false };
       if (!await s.get(`event:${candidate.key}`)) await s.put(`event:${candidate.key}`, event);
@@ -196,6 +216,49 @@ export class BirthdayEngine {
     }
     if (!pendingGroups.length) await s.put("last-error", null);
     await s.put("last-tick", { at: new Date().toISOString(), today, due: due.map(e => e.key), pendingGroups, complete: pendingGroups.length === 0 });
+  }
+  async syncPresentation(config) {
+    if (!config.presentationEnabled) return false;
+    const s = this.ctx.storage, members = new Map(config.members.map(m => [m.login, m]));
+    const events = await s.list({ prefix: "event:" });
+    const pendingTitles = [];
+    for (const [key, event] of events) {
+      const member = members.get(event.login);
+      if (!member) continue;
+      const desired = formatEvent(member, event.birthday);
+      const next = { ...event, text: desired.text };
+      if (!event.chatId && !event.createStarted) next.title = desired.title;
+      if (next.text !== event.text || next.title !== event.title) await s.put(key, next);
+      events.set(key, next);
+      if (event.chatId && event.title !== desired.title) pendingTitles.push({ event: next, title: desired.title });
+    }
+    let edits = 0;
+    for (const [key, delivery] of await s.list({ prefix: "delivery:" })) {
+      const event = events.get(`event:${delivery.eventKey}`);
+      if (delivery.status !== "sent" || !delivery.messageId || !event || delivery.presentationUnavailable || delivery.presentationText === event.text || (delivery.presentationRetryAt || 0) > Date.now()) continue;
+      if (edits++ >= 20) break;
+      const keyboard = delivery.keyboard ?? (delivery.skipped ? [] : reminderKeyboard(event));
+      try {
+        await this.bot.call("editMessageText", { chat_id: delivery.userId, message_id: delivery.messageId, text: event.text, reply_markup: { inline_keyboard: keyboard } });
+        await s.put(key, { ...delivery, presentationText: event.text, keyboard, presentationRetryAt: null });
+      } catch (e) {
+        if (e.code === 400 && /message is not modified/i.test(e.description || "")) await s.put(key, { ...delivery, presentationText: event.text, keyboard });
+        else await s.put(key, { ...delivery, presentationUnavailable: e.code === 400 || e.code === 403, presentationRetryAt: Date.now() + (e.retryAfter || 60) * 1000, presentationError: safeError(e, this.env) });
+        if (e.code === 429) break;
+      }
+    }
+    if (!pendingTitles.length || Date.now() < (await s.get("flood-until") || 0)) return false;
+    // Current birthdays first; at most one account mutation per tick.
+    pendingTitles.sort((a, b) => Number(a.event.birthday < moscowDate()) - Number(b.event.birthday < moscowDate()) || a.event.birthday.localeCompare(b.event.birthday));
+    const { event, title } = pendingTitles[0];
+    try {
+      await this.connect(this.env, async telegram => { await telegram.owner(); await telegram.rename(event, title); });
+      await s.put(`event:${event.key}`, { ...event, title });
+    } catch (e) {
+      if (e.seconds) await s.put("flood-until", Date.now() + (e.seconds + 2) * 1000);
+      await s.put("presentation-error", { event: event.key, at: new Date().toISOString(), ...safeError(e, this.env) });
+    }
+    return true;
   }
   async ensureGroup(event) {
     const s = this.ctx.storage, marker = `birthday-event:${event.key}`;
@@ -255,7 +318,7 @@ export class BirthdayEngine {
       await s.put(key, row);
       try {
         const sent = await this.bot.send(sub.userId, event.text, reminderKeyboard(event));
-        await s.put(key, { ...row, status: "sent", messageId: sent.message_id });
+        await s.put(key, { ...row, status: "sent", messageId: sent.message_id, presentationText: event.text, keyboard: reminderKeyboard(event) });
       } catch (e) {
         if (e instanceof BotError && e.code === 429) {
           await s.put(key, { ...row, status: "retry", retryAt: Date.now() + (e.retryAfter || 30) * 1000 });

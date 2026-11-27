@@ -4,6 +4,7 @@ export class BotError extends Error {
     this.code = payload.error_code;
     this.retryAfter = payload.parameters?.retry_after;
     this.method = method;
+    this.description = payload.description || "";
   }
 }
 export class BotAPI {

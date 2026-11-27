@@ -39,6 +39,13 @@ export async function withTelegram(env, run) {
         const channel = full.chats.find(c => c.id.toString() === group.chatId);
         return { title: channel.title, participantsCount: full.fullChat.participantsCount, creator: Boolean(channel.creator), private: !channel.username };
       },
+      async rename(group, title) {
+        const channel = new Api.InputChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
+        try { await client.invoke(new Api.channels.EditTitle({ channel, title })); }
+        catch (e) { if (e.errorMessage !== "CHAT_NOT_MODIFIED") throw e; }
+        const actual = await client.invoke(new Api.channels.GetFullChannel({ channel }));
+        if (actual.chats.find(c => c.id.toString() === group.chatId)?.title !== title) throw new Error("TITLE_VERIFICATION_FAILED");
+      },
       async recover(title, marker) {
         const dialogs = await client.getDialogs({ limit: 100 });
         for (const dialog of dialogs) {

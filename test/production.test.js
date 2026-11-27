@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { BirthdayEngine } from "../src/engine.js";
 import { BotError } from "../src/bot-api.js";
-import { dueEvents, moscowDate, START_TEXT } from "../src/domain.js";
+import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT } from "../src/domain.js";
 import { same } from "../src/common.js";
 
 const MEMBER = { login: "test-person", displayName: "Маша Примерова", birthday: "12-02" };
@@ -20,6 +20,7 @@ function fixture(members = [MEMBER]) {
     async owner() { return { id: "1" }; },
     async create(title, marker) { groups.push({ title, marker }); return { chatId: "100", accessHash: "200" }; },
     async photo() {}, async invite() { return "https://t.me/+test-invite"; }, async clearAbout() {}, async recover() { return null; },
+    async rename(group, title) { calls.push({ renamed: group.chatId, title }); },
   };
   const engine = new BirthdayEngine({ storage }, env, async (_env, run) => run(telegram));
   engine.bot = {
@@ -44,7 +45,7 @@ test("year rollover and leap-day policy match the original bot", () => {
 });
 test("short first name and surname appear in title and full-date reminder", () => {
   const event = dueEvents([MEMBER], "2026-11-27")[0];
-  assert.equal(event.title, "др 2 дек | Маша Примерова");
+  assert.equal(event.title, "др Маша Примерова | 2 дек");
   assert.match(event.text, /^Маша Примерова празднует свой день рождения 2 декабря/);
 });
 test("create, photo, invite, delivery survive repeated ticks without duplicates", async () => {
@@ -163,4 +164,35 @@ test("webhook accepts a reset update ID lower than the old polling offset", asyn
   await f.engine.fetch(request);
   assert.equal(f.data.get("update:3").status, "done");
   assert.equal(f.calls.filter(c => c.text === START_TEXT).length, 1);
+});
+test("Staff handle follows the full display name only in reminder text", () => {
+  const e = formatEvent({ ...MEMBER, telegramUsername: "@test_person" }, "2026-12-02");
+  assert.equal(e.title, "др Маша Примерова | 2 дек");
+  assert.match(e.text, /^Маша Примерова @test_person празднует/);
+  assert.equal(telegramUsername("not a valid handle"), null);
+  assert.doesNotMatch(formatEvent(MEMBER, "2026-12-02").text, /@/);
+});
+test("presentation updates rename and edit existing records without sending again", async () => {
+  const f = fixture([{ ...MEMBER, telegramUsername: "test_person" }]);
+  const config = { ...f.data.get("config"), presentationEnabled: true };
+  const event = { ...dueEvents([MEMBER], "2026-11-27")[0], title: "др 2 дек | Маша Примерова", chatId: "100", avatarSet: true, inviteUrl: "https://t.me/+old" };
+  const keyboard = [[{ text: "Добавиться", url: event.inviteUrl }, { text: "В другой раз", callback_data: `skip:${event.key}` }]];
+  f.data.set(`event:${event.key}`, event);
+  f.data.set(`delivery:${event.key}:1`, { status: "sent", eventKey: event.key, userId: 1, messageId: 123, keyboard });
+  await f.engine.tick(config, "2026-11-27");
+  await f.engine.tick(config, "2026-11-27");
+  assert.equal(f.groups.length, 0);
+  assert.equal(f.calls.filter(c => c.renamed).length, 1);
+  assert.equal(f.calls.filter(c => c.method === "editMessageText").length, 1);
+  assert.equal(f.calls.filter(c => c.text).length, 0);
+  assert.deepEqual(f.calls.find(c => c.method === "editMessageText").params.reply_markup.inline_keyboard, keyboard);
+  assert.equal(f.data.get(`delivery:${event.key}:1`).status, "sent");
+});
+test("editing a declined reminder never restores its buttons", async () => {
+  const f = fixture([{ ...MEMBER, telegramUsername: "test_person" }]);
+  const event = { ...dueEvents([MEMBER], "2026-11-27")[0], chatId: "100", avatarSet: true, inviteUrl: "https://t.me/+old" };
+  f.data.set(`event:${event.key}`, event);
+  f.data.set(`delivery:${event.key}:1`, { status: "sent", eventKey: event.key, userId: 1, messageId: 123, skipped: true, keyboard: [] });
+  await f.engine.syncPresentation({ ...f.data.get("config"), presentationEnabled: true });
+  assert.deepEqual(f.calls.find(c => c.method === "editMessageText").params.reply_markup.inline_keyboard, []);
 });

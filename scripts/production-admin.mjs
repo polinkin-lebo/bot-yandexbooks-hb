@@ -15,7 +15,9 @@ async function bot(method, params = {}) {
   if (!data.ok) throw new Error(`Bot API ${method} rejected: ${data.error_code}`);
   return data.result;
 }
-if (action === "import") {
+if (action === "handles") {
+  console.log(await admin("handles", "POST", await readFile(new URL("../private/staff-handles.json", import.meta.url))));
+} else if (action === "import") {
   console.log(await admin("import", "POST", await readFile(new URL("../private/production-import.json", import.meta.url))));
 } else if (action === "avatars") {
   const source = resolve(process.argv[3]);
