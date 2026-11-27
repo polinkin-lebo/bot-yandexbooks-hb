@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { BirthdayEngine } from "../src/engine.js";
 import { BotError } from "../src/bot-api.js";
-import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, SUBSCRIBED_TEXT } from "../src/domain.js";
+import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, START_KEYBOARD, SUBSCRIBED_TEXT } from "../src/domain.js";
 import { same } from "../src/common.js";
 import { photoChangeMessageIds } from "../src/telegram.js";
 import { Api } from "telegram";
@@ -43,6 +43,15 @@ function fixture(members = [MEMBER]) {
   for (const m of members) data.set(`avatar:${m.login}`, new ArrayBuffer(10));
   return { engine, storage, data, calls, groups, telegram, env };
 }
+test("start sends three balloons before the exact welcome text and subscription buttons", async () => {
+  const f = fixture();
+  f.data.set("config", { ...f.data.get("config"), groupStickers: { 0: "three-balloons" } });
+  await f.engine.processUpdate({ message: { text: "/start", chat: { id: 2, type: "private" }, from: { id: 2 } } });
+  assert.deepEqual(f.calls[0], { method: "sendSticker", params: { chat_id: 2, sticker: "three-balloons" } });
+  assert.equal(f.calls[1].text, START_TEXT);
+  assert.deepEqual(f.calls[1].keyboard, START_KEYBOARD);
+  assert.equal(f.data.has("subscriber:2"), false);
+});
 test("subscribe sends the configured balloon sticker before the unchanged confirmation", async () => {
   const f = fixture();
   f.data.set("config", { ...f.data.get("config"), subscriptionSticker: "balloon-file" });

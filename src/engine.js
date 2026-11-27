@@ -254,7 +254,11 @@ export class BirthdayEngine {
     const message = update.message;
     if (message?.chat?.type !== "private" || message.from?.is_bot) return;
     const id = message.chat.id, command = (message.text || "").split(/\s/)[0].split("@")[0];
-    if (command === "/start") await this.bot.send(id, START_TEXT, START_KEYBOARD);
+    if (command === "/start") {
+      const sticker = (await s.get("config"))?.groupStickers?.["0"];
+      if (sticker) await this.bot.call("sendSticker", { chat_id: id, sticker });
+      await this.bot.send(id, START_TEXT, START_KEYBOARD);
+    }
     else if (command === "/stop") {
       await s.put(`subscriber:${id}`, { userId: id, active: false });
       await this.bot.send(id, "Напоминания отключены. Чтобы подписаться снова, нажми /start");
