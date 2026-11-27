@@ -146,7 +146,13 @@ export class BirthdayEngine {
         let bytes, upload;
         if (request.headers.get("Content-Type")?.startsWith("application/json")) {
           upload = await request.json();
-          if (upload.sourceUrl) {
+          if (upload.sourceAsset) {
+            if (upload.sourceAsset !== `chat-avatars/${login}.png` || !this.env.PORTRAITS) return json({ error: "INVALID_ASSET_SOURCE" }, 400);
+            const asset = await this.env.PORTRAITS.fetch(`https://portraits.internal/${upload.sourceAsset}`);
+            if (!asset.ok || !asset.headers.get("Content-Type")?.includes("image/png")) return json({ error: "ASSET_DOWNLOAD_FAILED", status: asset.status }, 502);
+            bytes = await asset.arrayBuffer();
+            upload = null;
+          } else if (upload.sourceUrl) {
             const url = new URL(upload.sourceUrl);
             if (url.protocol !== "https:" || url.hostname !== "www.figma.com" || !/^\/api\/mcp\/asset\/[a-f0-9-]+\.png$/.test(url.pathname)) return json({ error: "INVALID_ASSET_SOURCE" }, 400);
             const asset = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(20000) });

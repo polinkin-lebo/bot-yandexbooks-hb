@@ -43,6 +43,24 @@ function fixture(members = [MEMBER]) {
   for (const m of members) data.set(`avatar:${m.login}`, new ArrayBuffer(10));
   return { engine, storage, data, calls, groups, telegram, env };
 }
+
+test("chat avatar import reads only the matching private asset", async () => {
+  const f = fixture(); const fetched = [];
+  f.env.PORTRAITS = { async fetch(url) { fetched.push(url); return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "Content-Type": "image/png" } }); } };
+  const response = await f.engine.fetch(new Request("https://example.test/admin/avatar/test-person", { method: "POST", headers: { Authorization: `Bearer ${f.env.TEST_ADMIN_TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ sourceAsset: "chat-avatars/test-person.png" }) }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(fetched, ["https://portraits.internal/chat-avatars/test-person.png"]);
+  assert.equal(f.data.get("avatar-meta:test-person").bytes, 4);
+});
+test("chat avatar import rejects paths outside the selected employee asset", async () => {
+  const f = fixture(); let fetched = false;
+  f.env.PORTRAITS = { async fetch() { fetched = true; } };
+  for (const sourceAsset of ["chat-avatars/another-person.png", "../secrets.json", "https://example.com/avatar.png"]) {
+    const response = await f.engine.fetch(new Request("https://example.test/admin/avatar/test-person", { method: "POST", headers: { Authorization: `Bearer ${f.env.TEST_ADMIN_TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ sourceAsset }) }));
+    assert.equal(response.status, 400);
+  }
+  assert.equal(fetched, false);
+});
 test("start sends three balloons before the exact welcome text and subscription buttons", async () => {
   const f = fixture();
   f.data.set("config", { ...f.data.get("config"), groupStickers: { 0: "three-balloons" } });
