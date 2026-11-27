@@ -1,0 +1,148 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { BirthdayEngine } from "../src/engine.js";
+import { formatEvent } from "../src/domain.js";
+import { botChatId, groupReminderText, isParticipant, moscowHour, reminderSlot } from "../src/annual.js";
+
+const MEMBER = { login: "masha", displayName: "Маша Примерова", birthday: "12-02", gender: "female" };
+function fixture({ group = true, memberStatus = "member" } = {}) {
+  const data = new Map(), calls = [], creations = [], preparations = [];
+  const storage = {
+    async get(key) { return structuredClone(data.get(key)); },
+    async put(key, value) { data.set(key, structuredClone(value)); },
+    async list({ prefix }) { return new Map([...data].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key, structuredClone(value)])); },
+    async getAlarm() { return null; }, async setAlarm() {}, async delete() {},
+  };
+  const env = { OWNER_TELEGRAM_ID: "1", BOT_TOKEN: "test", TEST_ADMIN_TOKEN: "a".repeat(48) };
+  const telegram = {
+    async owner() {}, async create(title) { creations.push(title); return { chatId: "100", accessHash: "200" }; },
+    async photo() { return { photoId: "500" }; }, async invite() { return "https://t.me/+legacy"; }, async clearAbout() {},
+    async prepareGroup(g) { preparations.push(g.chatId); return [{ username: "TashaNaturalBot" }, { username: "yandexbooks_hb_bot" }]; },
+    async rename() {},
+  };
+  const engine = new BirthdayEngine({ storage }, env, async (_, run) => run(telegram));
+  const statuses = new Map([[1, memberStatus]]);
+  engine.bot = {
+    async call(method, params) {
+      calls.push({ method, params });
+      if (method === "getChatMember") return { status: statuses.get(params.user_id) || "left" };
+      if (method === "createChatInviteLink") return { invite_link: "https://t.me/+requests" };
+      if (method === "approveChatJoinRequest") statuses.set(params.user_id, "member");
+      return { message_id: calls.length };
+    },
+    async send(userId, text, keyboard) { calls.push({ method: "sendMessage", userId, text, keyboard }); return { message_id: calls.length }; },
+  };
+  const config = { members: [MEMBER], enabled: true, annualEnabled: true, groupStickers: { 10: "ten", 3: "three", 0: "birthday" } };
+  data.set("config", config); data.set("subscriber:1", { userId: 1, active: true });
+  data.set("avatar:masha", new ArrayBuffer(10)); data.set("avatar-meta:masha", { revision: "current" });
+  if (group) data.set("group:masha", { ...formatEvent(MEMBER, "2026-12-02"), chatId: "100", accessHash: "200", avatarSet: true, avatarRevision: "current", botsPrepared: true, botsReady: true, inviteUrl: "https://t.me/+requests", joinRequestUrl: "https://t.me/+requests" });
+  const tick = (today, time = "07:00:00") => engine.annual.tick(config, today, new Date(`${today}T${time}Z`));
+  return { engine, data, calls, creations, preparations, tick, config, statuses };
+}
+
+test("next-year event uses the same permanent group and never creates a second chat", async () => {
+  const f = fixture();
+  await f.tick("2026-11-22"); await f.tick("2027-11-22");
+  assert.equal(f.creations.length, 0);
+  assert.equal(f.data.get("event:masha:2027").chatId, "100");
+  assert.equal(f.data.get("event:masha:2026").chatId, "100");
+  assert.equal(f.data.get("delivery:masha:2027:1").status, "member");
+});
+test("old history repairs a missing registry without recreating the group", async () => {
+  const f = fixture({ group: false });
+  f.data.set("event:masha:2026", { ...formatEvent(MEMBER, "2026-12-02"), chatId: "100", accessHash: "200", avatarSet: true, avatarRevision: "current", inviteUrl: "https://t.me/+old" });
+  await f.tick("2027-11-22");
+  assert.equal(f.creations.length, 0);
+  assert.equal(f.preparations.length, 1);
+  assert.equal(f.data.get("group:masha").botsReady, true);
+});
+test("registry migration chooses the newest existing chat when old yearly copies exist", async () => {
+  const f = fixture({ group: false });
+  f.data.set("event:masha:2025", { ...formatEvent(MEMBER, "2025-12-02"), chatId: "old", accessHash: "old", avatarSet: true });
+  f.data.set("event:masha:2026", { ...formatEvent(MEMBER, "2026-12-02"), chatId: "100", accessHash: "200", avatarSet: true, avatarRevision: "current" });
+  await f.engine.annual.seedGroups();
+  assert.equal(f.data.get("group:masha").chatId, "100");
+});
+test("new group is prepared with both bots before any invitation or group reminder", async () => {
+  const f = fixture({ group: false, memberStatus: "left" });
+  await f.tick("2026-11-22");
+  assert.equal(f.creations.length, 1);
+  assert.equal(f.calls.filter(c => c.method === "sendMessage").length, 0);
+  await f.tick("2026-11-22"); await f.tick("2026-11-22");
+  assert.equal(f.creations.length, 1); assert.equal(f.preparations.length, 1);
+  assert.equal(f.calls.filter(c => c.method === "sendMessage" && c.userId === 1).length, 1);
+  const link = f.calls.find(c => c.method === "createChatInviteLink");
+  assert.equal(link.params.creates_join_request, true);
+});
+test("current participants never receive private birthday invitations", async () => {
+  const f = fixture(); await f.tick("2026-11-22");
+  assert.equal(f.calls.some(c => c.method === "sendMessage" && c.userId === 1), false);
+  assert.equal(f.data.get("delivery:masha:2026:1").status, "member");
+  assert.equal(isParticipant({ status: "restricted", is_member: true }), true);
+  assert.equal(isParticipant({ status: "restricted", is_member: false }), false);
+});
+test("unknown membership defers the private invitation instead of risking a duplicate", async () => {
+  const f = fixture(); const call = f.engine.bot.call;
+  f.engine.bot.call = async (method, params) => { if (method === "getChatMember") throw Error("network"); return call(method, params); };
+  await f.tick("2026-11-22");
+  assert.equal(f.data.get("delivery:masha:2026:1").status, "retry");
+  assert.equal(f.calls.some(c => c.userId === 1 && c.method === "sendMessage"), false);
+});
+test("reminders are sent at 10 Moscow only, once per annual milestone", async () => {
+  const f = fixture();
+  await f.tick("2026-11-22", "06:59:00");
+  assert.equal(f.calls.some(c => c.method === "sendSticker"), false);
+  await f.tick("2026-11-22"); await f.tick("2026-11-22");
+  await f.tick("2026-11-29"); await f.tick("2026-11-29");
+  await f.tick("2026-12-02"); await f.tick("2026-12-02");
+  assert.deepEqual(f.calls.filter(c => c.method === "sendSticker").map(c => c.params.sticker), ["ten", "three", "birthday"]);
+  assert.equal(f.calls.filter(c => c.method === "sendMessage" && c.userId === -100100).length, 3);
+  assert.equal(moscowHour(new Date("2026-11-22T07:00:00Z")), 10);
+});
+test("missed ten-day date is not backfilled with an incorrect countdown", async () => {
+  const f = fixture(); await f.tick("2026-11-23");
+  assert.equal(f.calls.some(c => c.method === "sendSticker"), false);
+  assert.equal(reminderSlot("2027-01-02", "2026-12-23"), 10);
+  assert.equal(reminderSlot("2027-02-28", "2027-02-25"), 3);
+});
+test("ten-day text uses Staff gender, other supplied texts stay exact", () => {
+  assert.equal(groupReminderText(MEMBER, 10), "через 10 дней Маша Примерова празднует свой день рождения! пора подумать о том, что ее может порадовать");
+  assert.match(groupReminderText({ ...MEMBER, gender: "male" }, 10), /что его может порадовать$/);
+  assert.equal(groupReminderText(MEMBER, 3), "осталось всего 3 дня до даты Х, а это напоминалка о том, что пора позаботиться о поздравлении");
+  assert.equal(groupReminderText(MEMBER, 0), "Ура! День рождения настал! не забудьте поздравить именинника!");
+});
+test("uncertain text send never repeats the already delivered sticker or text", async () => {
+  const f = fixture(); let attempts = 0;
+  f.engine.bot.send = async (id) => { if (id === -100100) { attempts++; throw Error("timeout"); } return { message_id: 99 }; };
+  await f.tick("2026-11-22"); await f.tick("2026-11-22");
+  assert.equal(attempts, 1);
+  assert.equal(f.calls.filter(c => c.method === "sendSticker").length, 1);
+  assert.equal(f.data.get("group-reminder:masha:2026:10:text").status, "uncertain");
+});
+test("explicit rate limit retries only the missing reminder text", async () => {
+  const f = fixture(); const send = f.engine.bot.send; let attempts = 0;
+  f.engine.bot.send = async (id, ...args) => { if (id === -100100 && attempts++ === 0) throw Object.assign(Error("limit"), { code: 429, retryAfter: 1 }); return send(id, ...args); };
+  await f.tick("2026-11-22");
+  f.data.get("group-reminder:masha:2026:10:text").retryAt = 0;
+  await f.tick("2026-11-22");
+  assert.equal(f.calls.filter(c => c.method === "sendSticker").length, 1);
+  assert.equal(f.data.get("group-reminder:masha:2026:10:text").status, "sent");
+});
+test("subscribers are admitted only after an explicit join request; outsiders are declined", async () => {
+  const f = fixture(); f.data.set("subscriber:2", { userId: 2, active: true });
+  const request = id => ({ chat: { id: botChatId(f.data.get("group:masha")) }, from: { id }, date: 123 });
+  assert.equal(f.calls.some(c => c.method === "approveChatJoinRequest"), false);
+  await f.engine.annual.queueJoinRequest(request(2));
+  assert.equal(f.calls.filter(c => c.method === "approveChatJoinRequest").length, 1);
+  await f.engine.annual.queueJoinRequest(request(2));
+  assert.equal(f.calls.filter(c => c.method === "approveChatJoinRequest").length, 1);
+  await f.engine.annual.queueJoinRequest(request(3));
+  assert.equal(f.calls.filter(c => c.method === "declineChatJoinRequest").length, 1);
+});
+test("webhook and scheduler cannot approve the same pending request concurrently", async () => {
+  const f = fixture(); f.data.set("subscriber:2", { userId: 2, active: true });
+  const request = { chat: { id: -100100 }, from: { id: 2 }, date: 123 };
+  await Promise.all([f.engine.annual.queueJoinRequest(request), f.engine.annual.queueJoinRequest(request)]);
+  assert.equal(f.calls.filter(c => c.method === "approveChatJoinRequest").length, 1);
+  assert.equal(f.data.get("join-request:-100100:2").status, "joined");
+});

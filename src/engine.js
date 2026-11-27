@@ -2,9 +2,10 @@ import { BotAPI, BotError } from "./bot-api.js";
 import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, SUBSCRIBED_TEXT, START_KEYBOARD, reminderKeyboard } from "./domain.js";
 import { withTelegram, safeError } from "./telegram.js";
 import { BUILD, json, same } from "./common.js";
+import { AnnualChats } from "./annual.js";
 
 export class BirthdayEngine {
-  constructor(ctx, env, connect = withTelegram) { this.ctx = ctx; this.env = env; this.connect = connect; this.running = false; this.bot = new BotAPI(env.BOT_TOKEN); }
+  constructor(ctx, env, connect = withTelegram) { this.ctx = ctx; this.env = env; this.connect = connect; this.running = false; this.bot = new BotAPI(env.BOT_TOKEN); this.annual = new AnnualChats(this); }
   async wake(delay = 1000) {
     const at = Date.now() + delay, existing = await this.ctx.storage.getAlarm();
     if (existing === null || existing <= Date.now() || existing > at) await this.ctx.storage.setAlarm(at);
@@ -37,6 +38,18 @@ export class BirthdayEngine {
       }
       if (!same(request.headers.get("Authorization"), `Bearer ${this.env.TEST_ADMIN_TOKEN || ""}`) || !this.env.TEST_ADMIN_TOKEN) return json({ error: "Unauthorized" }, 401);
       if (path === "/admin/status" && request.method === "GET") return json(await this.status());
+      if (path === "/admin/annual" && request.method === "POST") {
+        if (this.running) return json({ error: "TICK_IN_PROGRESS_TRY_LATER" }, 409);
+        const config = await s.get("config"), data = await request.json();
+        if (!config || !Array.isArray(data.genders) || !data.stickers || ["10", "3", "0"].some(k => typeof data.stickers[k] !== "string" || !/^[A-Za-z0-9_-]{20,512}$/.test(data.stickers[k]))) return json({ error: "INVALID_ANNUAL_CONFIG" }, 400);
+        const genders = new Map(data.genders.map(m => [m.login, m.gender]));
+        if (config.members.some(m => !["male", "female"].includes(genders.get(m.login)))) return json({ error: "MISSING_GENDER" }, 400);
+        for (const id of Object.values(data.stickers)) await this.bot.call("getFile", { file_id: id });
+        await this.annual.seedGroups();
+        await s.put("config", { ...config, annualEnabled: true, reminderHour: 10, groupStickers: data.stickers, members: config.members.map(m => ({ ...m, gender: genders.get(m.login) })) });
+        await this.wake();
+        return json({ annualEnabled: true, reminderHour: 10 });
+      }
       if (path === "/admin/subscription-sticker" && request.method === "POST") {
         const config = await s.get("config"), { fileId } = await request.json();
         if (!config || typeof fileId !== "string" || !/^[A-Za-z0-9_-]{20,512}$/.test(fileId)) return json({ error: "INVALID_STICKER" }, 400);
@@ -76,7 +89,7 @@ export class BirthdayEngine {
       }
       if (path === "/admin/backup" && request.method === "GET") {
         const data = {};
-        for (const prefix of ["event:", "delivery:", "subscriber:", "update:", "avatar-meta:"]) data[prefix] = Object.fromEntries(await s.list({ prefix }));
+        for (const prefix of ["event:", "delivery:", "subscriber:", "update:", "avatar-meta:", "group:", "group-reminder:", "join-request:"]) data[prefix] = Object.fromEntries(await s.list({ prefix }));
         return json({ at: new Date().toISOString(), bookmark: await s.getCurrentBookmark(), config: await s.get("config"), data });
       }
       if (path === "/admin/pause" && request.method === "POST") {
@@ -174,8 +187,10 @@ export class BirthdayEngine {
     const pendingTitles = [...events.values()].filter(e => e.chatId && members.has(e.login) && e.title !== formatEvent(members.get(e.login), e.birthday).title).length;
     const pendingMessages = [...deliveries.values()].filter(d => d.status === "sent" && d.messageId && !d.presentationUnavailable && events.get(`event:${d.eventKey}`)?.text !== d.presentationText).length;
     const pendingAvatars = [...events.values()].filter(e => e.chatId && members.has(e.login) && assets.get(`avatar-meta:${e.login}`)?.revision && e.avatarRevision !== assets.get(`avatar-meta:${e.login}`).revision).length;
+    const permanent = [...(await s.list({ prefix: "group:" })).values()].filter(g => members.has(g.login));
     return { build: BUILD, presentation: { enabled: Boolean(config?.presentationEnabled), handles: (config?.members || []).filter(m => m.telegramUsername).length, pendingTitles, pendingMessages }, running: this.running, workStage: await s.get("work-stage"), lastRestart: await s.get("last-restart"), enabled: Boolean(config?.enabled), importedAt: config?.importedAt, activatedAt: config?.activatedAt,
       members: config?.members.length || 0, subscriptionBalloon: Boolean(config?.subscriptionSticker), avatars: [...assets.keys()].filter(key => members.has(key.slice("avatar-meta:".length))).length, avatarSync: { enabled: Boolean(config?.avatarSyncEnabled), pending: pendingAvatars, error: await s.get("avatar-sync-error") }, activeSubscribers: [...subscribers.values()].filter(x => x.active).length,
+      annual: { enabled: Boolean(config?.annualEnabled), reminderHour: config?.reminderHour, groups: permanent.length, ready: permanent.filter(g => g.botsReady).length, error: await s.get("annual-error"), reminderParts: [...(await s.list({ prefix: "group-reminder:" })).values()].map(r => r.status) },
       events: [...events.values()].map(({ accessHash, inviteUrl, text, ...rest }) => rest), deliveries: counts,
       queuedUpdates: [...updates.values()].filter(x => x.status === "queued").length,
       failedUpdates: [...updates.values()].filter(x => ["failed", "processing"].includes(x.status)).length,
@@ -217,6 +232,7 @@ export class BirthdayEngine {
   }
   async processUpdate(update) {
     const s = this.ctx.storage, query = update.callback_query;
+    if (update.chat_join_request && (await s.get("config"))?.annualEnabled) { await this.annual.queueJoinRequest(update.chat_join_request); return; }
     if (query) {
       const id = query.from.id, message = query.message, action = query.data || "";
       if (message?.chat?.type !== "private" || message.chat.id !== id) return;
@@ -247,6 +263,7 @@ export class BirthdayEngine {
     } else await this.bot.send(id, "Чтобы подписаться на дни рождения команды, нажми /start");
   }
   async tick(config, today = moscowDate()) {
+    if (config.annualEnabled) return this.annual.tick(config, today);
     const s = this.ctx.storage;
     const due = dueEvents(config.members, today);
     let groupWorked = await this.syncPresentation(config);
@@ -273,7 +290,7 @@ export class BirthdayEngine {
     if (!pendingGroups.length) await s.put("last-error", null);
     await s.put("last-tick", { at: new Date().toISOString(), today, due: due.map(e => e.key), pendingGroups, complete: pendingGroups.length === 0 });
   }
-  async syncPresentation(config) {
+  async syncPresentation(config, { skipAccount = false } = {}) {
     if (!config.presentationEnabled) return false;
     const s = this.ctx.storage, members = new Map(config.members.map(m => [m.login, m]));
     const events = await s.list({ prefix: "event:" });
@@ -303,7 +320,7 @@ export class BirthdayEngine {
         if (e.code === 429) break;
       }
     }
-    if (Date.now() < (await s.get("flood-until") || 0)) return false;
+    if (skipAccount || Date.now() < (await s.get("flood-until") || 0)) return false;
     if (!pendingTitles.length) return this.syncAvatars(config, events);
     // Current birthdays first; at most one account mutation per tick.
     pendingTitles.sort((a, b) => Number(a.event.birthday < moscowDate()) - Number(b.event.birthday < moscowDate()) || a.event.birthday.localeCompare(b.event.birthday));

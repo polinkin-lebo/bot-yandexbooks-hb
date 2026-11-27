@@ -62,6 +62,26 @@ export async function withTelegram(env, run) {
         }
         return null;
       },
+      async prepareGroup(group) {
+        const channel = new Api.InputChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
+        const bots = [{ username: "TashaNaturalBot", id: "793835103", right: "banUsers", rank: "Проверка Стафа" }, { username: "yandexbooks_hb_bot", id: String(env.BOT_TOKEN).split(":")[0], right: "inviteUsers", rank: "Дни рождения" }];
+        const result = [];
+        for (const bot of bots) {
+          const user = await client.getEntity(bot.username);
+          if (!user.bot || user.id.toString() !== bot.id) throw new Error("BOT_IDENTITY_MISMATCH");
+          const input = new Api.InputUser({ userId: user.id, accessHash: user.accessHash });
+          const peer = new Api.InputPeerUser({ userId: user.id, accessHash: user.accessHash });
+          let participant;
+          try { participant = (await client.invoke(new Api.channels.GetParticipant({ channel, participant: peer }))).participant; }
+          catch (error) { if (error.errorMessage !== "USER_NOT_PARTICIPANT") throw error; }
+          if (!participant) await client.invoke(new Api.channels.InviteToChannel({ channel, users: [input] }));
+          if (!participant?.adminRights?.[bot.right]) await client.invoke(new Api.channels.EditAdmin({ channel, userId: input, adminRights: new Api.ChatAdminRights({ [bot.right]: true }), rank: bot.rank }));
+          const actual = (await client.invoke(new Api.channels.GetParticipant({ channel, participant: peer }))).participant;
+          if (!actual.adminRights?.[bot.right]) throw new Error("BOT_RIGHTS_VERIFICATION_FAILED");
+          result.push({ username: bot.username, id: bot.id, right: bot.right });
+        }
+        return result;
+      },
       async photo(group, bytes, login, progress = async () => {}) {
         const buffer = Buffer.from(bytes);
         // Upload over the already authenticated sender. GramJS uploadFile opens

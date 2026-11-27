@@ -16,7 +16,11 @@ async function bot(method, params = {}) {
   if (!data.ok) throw new Error(`Bot API ${method} rejected: ${data.error_code}`);
   return data.result;
 }
-if (action === "subscription-sticker") {
+if (action === "annual") {
+  const genders = JSON.parse(await readFile(new URL("../private/staff-genders.json", import.meta.url)));
+  const stickers = JSON.parse(await readFile(new URL("../private/group-stickers.json", import.meta.url)));
+  console.log(await admin("annual", "POST", JSON.stringify({ genders, stickers })));
+} else if (action === "subscription-sticker") {
   const data = JSON.parse(await readFile(new URL("../private/subscription-balloon.json", import.meta.url)));
   console.log(await admin("subscription-sticker", "POST", JSON.stringify({ fileId: data.fileId })));
 } else if (action === "handles") {
@@ -62,7 +66,7 @@ if (action === "subscription-sticker") {
   const previous = await bot("getWebhookInfo");
   await writeFile(new URL("../private/previous-webhook.json", import.meta.url), JSON.stringify(previous, null, 2), { mode: 0o600 });
   if (previous.url && previous.url !== `${base}/telegram`) throw new Error("Existing different webhook; aborting");
-  await bot("setWebhook", { url: `${base}/telegram`, secret_token: secrets.WEBHOOK_SECRET, allowed_updates: ["message", "callback_query"], drop_pending_updates: false, max_connections: 1 });
+  await bot("setWebhook", { url: `${base}/telegram`, secret_token: secrets.WEBHOOK_SECRET, allowed_updates: ["message", "callback_query", "chat_join_request", "my_chat_member", "chat_member"], drop_pending_updates: false, max_connections: 1 });
   const actual = await bot("getWebhookInfo");
   if (actual.url !== `${base}/telegram`) throw new Error("Webhook verification failed");
   console.log({ webhook: actual.url, pending: actual.pending_update_count, lastError: actual.last_error_message });
@@ -79,4 +83,4 @@ if (action === "subscription-sticker") {
   const result = await admin("status");
   await writeFile(new URL("../private/production-status.json", import.meta.url), JSON.stringify(result, null, 2), { mode: 0o600 });
   console.log(JSON.stringify(result, null, 2));
-} else throw new Error("Actions: import | avatars PATH | avatar-rollout PATH | handles | webhook | webhook-status | activate | wake | pause | backup | status");
+} else throw new Error("Actions: annual | subscription-sticker | import | avatars PATH | avatars-remote PATH | avatar-rollout PATH | handles | webhook | webhook-status | activate | wake | pause | backup | status");
