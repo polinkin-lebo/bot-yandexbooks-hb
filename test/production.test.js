@@ -286,6 +286,13 @@ test("Staff handle follows the full display name only in reminder text", () => {
   assert.equal(telegramUsername("not a valid handle"), null);
   assert.doesNotMatch(formatEvent(MEMBER, "2026-12-02").text, /@/);
 });
+test("birthday invitations choose the pronoun from Staff gender", () => {
+  for (const [gender, pronoun] of [["female", "ее"], ["male", "его"]]) {
+    const event = formatEvent({ ...MEMBER, gender }, "2026-12-02");
+    assert.match(event.text, new RegExp(`Если хочешь поздравить ${pronoun} и поучаствовать в подарке, добавься в группу$`));
+    assert.doesNotMatch(event.text, /его\/ее/);
+  }
+});
 test("presentation updates rename and edit existing records without sending again", async () => {
   const f = fixture([{ ...MEMBER, telegramUsername: "test_person" }]);
   const config = { ...f.data.get("config"), presentationEnabled: true };
