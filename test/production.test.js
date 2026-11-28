@@ -101,14 +101,58 @@ test("start sends three balloons before the exact welcome text and subscription 
 });
 test("welcome preserves the requested four paragraphs and the branded animated sunglasses emoji", () => {
   assert.deepEqual(START_TEXT.split("\n\n"), [
-    "Привет, это бот дней рождения в Яндекс Книгах 😎",
-    "Нажми «Участвую», и я буду отправлять тебе напоминания о днях рождения коллег за 10 дней до их начала",
+    "Привет, это бот дней рождения в команде Яндекс Книг 😎",
+    "Нажми «Старт», и я буду отправлять тебе напоминания о днях рождения коллег за 10 дней до их начала",
     "Бот не будет тебя никуда автоматически добавлять, он лишь напомнит, что скоро день рождения и предложит присоединиться в чат. Решение об участии в поздравлении конкретного коллеги ты будешь принимать самостоятельно",
     "Ну что?",
   ]);
   const emoji = START_ENTITIES[0];
   assert.equal(START_TEXT.slice(emoji.offset, emoji.offset + emoji.length), "😎");
   assert.equal(emoji.custom_emoji_id, "5465489799924197136");
+  assert.equal(START_KEYBOARD[0][0].text, "Старт");
+});
+test("owner receives one connection notice despite repeated starts and subscribing", async () => {
+  const f = fixture(); const from = { id: 2, first_name: "Маша", last_name: "Примерова", username: "example" };
+  const start = { message: { text: "/start", chat: { id: 2, type: "private" }, from } };
+  await f.engine.processUpdate(start); await f.engine.processUpdate(start);
+  await f.engine.processUpdate({ callback_query: { id: "subscribe", from, message: { chat: { id: 2, type: "private" } }, data: "subscribe" } });
+  await f.engine.lifecycle.flush();
+  const notices = f.calls.filter(c => c.text?.startsWith("🟢"));
+  assert.equal(notices.length, 1); assert.equal(String(notices[0].id), "1");
+  assert.match(notices[0].text, /Маша Примерова @example\nID: 2$/);
+});
+test("stopping, blocking and restarting notify only on state transitions", async () => {
+  const f = fixture(); const from = { id: 2, first_name: "Маша" };
+  const message = text => ({ message: { text, chat: { id: 2, type: "private" }, from } });
+  await f.engine.processUpdate(message("/start")); await f.engine.processUpdate(message("/stop"));
+  await f.engine.processUpdate(message("/stop"));
+  await f.engine.processUpdate({ my_chat_member: { chat: { id: 2, type: "private", first_name: "Маша" }, new_chat_member: { status: "kicked" } } });
+  assert.equal(f.data.get("subscriber:2").active, false);
+  await f.engine.processUpdate(message("/start")); await f.engine.lifecycle.flush();
+  assert.equal(f.calls.filter(c => c.text?.startsWith("🟢")).length, 2);
+  assert.equal(f.calls.filter(c => c.text?.startsWith("🔴")).length, 1);
+});
+test("private bot blocking notifies the owner while group membership changes do not", async () => {
+  const f = fixture();
+  await f.engine.processUpdate({ my_chat_member: { chat: { id: -100100, type: "supergroup" }, new_chat_member: { status: "kicked" } } });
+  await f.engine.processUpdate({ my_chat_member: { chat: { id: 2, type: "private", first_name: "Маша" }, new_chat_member: { status: "kicked" } } });
+  await f.engine.lifecycle.flush();
+  const notices = f.calls.filter(c => c.text?.startsWith("🔴"));
+  assert.equal(notices.length, 1); assert.match(notices[0].text, /Бот заблокирован/);
+  assert.equal(f.data.has("subscriber:-100100"), false);
+});
+test("uncertain owner notification is not repeated or propagated to the user flow", async () => {
+  const f = fixture(); await f.engine.lifecycle.record({ first_name: "Маша" }, 2, true, "start");
+  let attempts = 0; f.engine.bot.send = async () => { attempts++; throw Error("BOT_RESPONSE_UNCERTAIN"); };
+  await f.engine.lifecycle.flush(); await f.engine.lifecycle.flush();
+  assert.equal(attempts, 1); assert.equal(f.data.get("owner-notification:2:1").status, "uncertain");
+});
+test("owner notification retries only an explicit Telegram rate limit", async () => {
+  const f = fixture(); await f.engine.lifecycle.record({}, 2, true, "start");
+  let attempts = 0; const send = f.engine.bot.send;
+  f.engine.bot.send = async (...args) => { if (attempts++ === 0) throw Object.assign(Error("limit"), { code: 429, retryAfter: 1 }); return send(...args); };
+  await f.engine.lifecycle.flush(); f.data.get("owner-notification:2:1").retryAt = 0;
+  await f.engine.lifecycle.flush(); assert.equal(attempts, 2); assert.equal(f.data.get("owner-notification:2:1").status, "sent");
 });
 test("subscribe sends the configured balloon sticker before the unchanged confirmation", async () => {
   const f = fixture();

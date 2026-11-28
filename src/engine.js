@@ -3,9 +3,10 @@ import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, START
 import { withTelegram, safeError } from "./telegram.js";
 import { BUILD, json, same } from "./common.js";
 import { AnnualChats } from "./annual.js";
+import { UserLifecycle } from "./lifecycle.js";
 
 export class BirthdayEngine {
-  constructor(ctx, env, connect = withTelegram) { this.ctx = ctx; this.env = env; this.connect = connect; this.running = false; this.bot = new BotAPI(env.BOT_TOKEN); this.annual = new AnnualChats(this); }
+  constructor(ctx, env, connect = withTelegram) { this.ctx = ctx; this.env = env; this.connect = connect; this.running = false; this.bot = new BotAPI(env.BOT_TOKEN); this.annual = new AnnualChats(this); this.lifecycle = new UserLifecycle(this); }
   async wake(delay = 1000) {
     const at = Date.now() + delay, existing = await this.ctx.storage.getAlarm();
     if (existing === null || existing <= Date.now() || existing > at) await this.ctx.storage.setAlarm(at);
@@ -52,7 +53,7 @@ export class BirthdayEngine {
         try {
           await s.put(auditKey, { status: "clearing", deletedChatIds: expected });
           const cleared = {};
-          for (const prefix of ["event:", "group:", "delivery:", "subscriber:", "group-reminder:", "join-request:", "update:", "preview:", "alert:"]) {
+          for (const prefix of ["event:", "group:", "delivery:", "subscriber:", "group-reminder:", "join-request:", "update:", "preview:", "alert:", "user-lifecycle:", "owner-notification:"]) {
             const keys = [...(await s.list({ prefix })).keys()];
             cleared[prefix] = keys.length;
             for (let i = 0; i < keys.length; i += 100) await s.delete(keys.slice(i, i + 100));
@@ -129,7 +130,7 @@ export class BirthdayEngine {
       }
       if (path === "/admin/backup" && request.method === "GET") {
         const data = {};
-        for (const prefix of ["event:", "delivery:", "subscriber:", "update:", "avatar-meta:", "group:", "group-reminder:", "join-request:", "portrait-meta:"]) data[prefix] = Object.fromEntries(await s.list({ prefix }));
+        for (const prefix of ["event:", "delivery:", "subscriber:", "update:", "avatar-meta:", "group:", "group-reminder:", "join-request:", "portrait-meta:", "user-lifecycle:", "owner-notification:"]) data[prefix] = Object.fromEntries(await s.list({ prefix }));
         return json({ at: new Date().toISOString(), bookmark: await s.getCurrentBookmark(), config: await s.get("config"), data });
       }
       if (path === "/admin/pause" && request.method === "POST") {
@@ -275,15 +276,26 @@ export class BirthdayEngine {
       catch (e) { await s.put(key, { status: "failed", error: safeError(e, this.env), completedAt: new Date().toISOString() }); }
     }
     if (queued.length === 10) await this.wake(1000);
+    await this.lifecycle.flush();
   }
   async processUpdate(update) {
     const s = this.ctx.storage, query = update.callback_query;
+    const membership = update.my_chat_member;
+    if (membership?.chat?.type === "private") {
+      const id = membership.chat.id, status = membership.new_chat_member?.status;
+      if (status === "kicked" || status === "left") {
+        await s.put(`subscriber:${id}`, { userId: id, active: false });
+        await this.lifecycle.record(membership.chat, id, false, "blocked");
+      } else if (status === "member") await this.lifecycle.record(membership.chat, id, true, "connected");
+      return;
+    }
     if (update.chat_join_request && (await s.get("config"))?.annualEnabled) { await this.annual.queueJoinRequest(update.chat_join_request); return; }
     if (query) {
       const id = query.from.id, message = query.message, action = query.data || "";
       if (message?.chat?.type !== "private" || message.chat.id !== id) return;
       if (action === "subscribe" || action === "unsubscribe") {
         await s.put(`subscriber:${id}`, { userId: id, active: action === "subscribe" });
+        await this.lifecycle.record(query.from, id, action === "subscribe", action);
         try { await this.bot.call("answerCallbackQuery", { callback_query_id: query.id }); }
         catch (e) { if (e.code !== 400) throw e; } // Expired callback must not undo a saved subscription.
         const sticker = action === "subscribe" && (await s.get("config"))?.subscriptionSticker;
@@ -301,12 +313,14 @@ export class BirthdayEngine {
     if (message?.chat?.type !== "private" || message.from?.is_bot) return;
     const id = message.chat.id, command = (message.text || "").split(/\s/)[0].split("@")[0];
     if (command === "/start") {
+      await this.lifecycle.record(message.from, id, true, "start");
       const sticker = (await s.get("config"))?.groupStickers?.["0"];
       if (sticker) await this.bot.call("sendSticker", { chat_id: id, sticker });
       await this.bot.send(id, START_TEXT, START_KEYBOARD, START_ENTITIES);
     }
     else if (command === "/stop") {
       await s.put(`subscriber:${id}`, { userId: id, active: false });
+      await this.lifecycle.record(message.from, id, false, "stop");
       await this.bot.send(id, "Напоминания отключены. Чтобы подписаться снова, нажми /start");
     } else if (command === "/status") {
       await this.bot.send(id, (await s.get(`subscriber:${id}`))?.active ? "Ты подписан на напоминания." : "Ты пока не подписан. Нажми /start");
