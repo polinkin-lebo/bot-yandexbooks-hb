@@ -38,6 +38,33 @@ export class BirthdayEngine {
       }
       if (!same(request.headers.get("Authorization"), `Bearer ${this.env.TEST_ADMIN_TOKEN || ""}`) || !this.env.TEST_ADMIN_TOKEN) return json({ error: "Unauthorized" }, 401);
       if (path === "/admin/status" && request.method === "GET") return json(await this.status());
+      if (path === "/admin/reset-scenario" && request.method === "POST") {
+        const { resetId, deletedChatIds } = await request.json();
+        if (!/^[a-z0-9-]{1,64}$/.test(resetId || "") || !Array.isArray(deletedChatIds) || !deletedChatIds.length || deletedChatIds.some(id => !/^\d+$/.test(id)) || new Set(deletedChatIds).size !== deletedChatIds.length) return json({ error: "INVALID_RESET" }, 400);
+        const auditKey = `scenario-reset:${resetId}`, audit = await s.get(auditKey);
+        if (audit?.status === "complete") return json({ ...audit, alreadyReset: true });
+        const config = await s.get("config");
+        if (!config || config.enabled || this.running) return json({ error: "PAUSE_BEFORE_RESET" }, 409);
+        const groups = [...(await s.list({ prefix: "group:" })).values(), ...(await s.list({ prefix: "event:" })).values()];
+        const expected = (audit?.deletedChatIds || [...new Set(groups.filter(g => g.chatId).map(g => String(g.chatId)))]).sort();
+        if (JSON.stringify([...deletedChatIds].sort()) !== JSON.stringify(expected)) return json({ error: "RESET_CHAT_SET_MISMATCH" }, 400);
+        this.running = true;
+        try {
+          await s.put(auditKey, { status: "clearing", deletedChatIds: expected });
+          const cleared = {};
+          for (const prefix of ["event:", "group:", "delivery:", "subscriber:", "group-reminder:", "join-request:", "update:", "preview:", "alert:"]) {
+            const keys = [...(await s.list({ prefix })).keys()];
+            cleared[prefix] = keys.length;
+            for (let i = 0; i < keys.length; i += 100) await s.delete(keys.slice(i, i + 100));
+          }
+          await s.delete(["work-stage", "last-error", "annual-error", "last-tick", "avatar-sync-error", "presentation-error"]);
+          await s.put("config", { ...config, enabled: false, awaitingFirstSubscription: true, scenarioResetAt: new Date().toISOString() });
+          await s.deleteAlarm();
+          const receipt = { status: "complete", deletedChatIds: expected, cleared, at: new Date().toISOString() };
+          await s.put(auditKey, receipt);
+          return json(receipt);
+        } finally { this.running = false; }
+      }
       if (path === "/admin/preview-invitation" && request.method === "POST") {
         const { login, previewId } = await request.json(), config = await s.get("config");
         if (!/^[a-z0-9-]{1,64}$/.test(previewId || "") || !config?.members.some(m => m.login === login)) return json({ error: "INVALID_PREVIEW" }, 400);
@@ -286,6 +313,11 @@ export class BirthdayEngine {
     } else await this.bot.send(id, "Чтобы подписаться на дни рождения команды, нажми /start");
   }
   async tick(config, today = moscowDate()) {
+    if (config.awaitingFirstSubscription) {
+      if (![...(await this.ctx.storage.list({ prefix: "subscriber:" })).values()].some(s => s.active)) return;
+      config = { ...config, awaitingFirstSubscription: false };
+      await this.ctx.storage.put("config", config);
+    }
     if (config.annualEnabled) return this.annual.tick(config, today);
     const s = this.ctx.storage;
     const due = dueEvents(config.members, today);

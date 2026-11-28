@@ -23,8 +23,9 @@ function fixture(members = [MEMBER]) {
     async get(k) { return structuredClone(data.get(k)); },
     async put(k, v) { if (typeof k === "object") { for (const [a, b] of Object.entries(k)) data.set(a, structuredClone(b)); } else data.set(k, structuredClone(v)); },
     async list({ prefix }) { return new Map([...data].filter(([k]) => k.startsWith(prefix)).sort()); },
-    async delete(k) { return data.delete(k); },
+    async delete(k) { if (Array.isArray(k)) return k.reduce((n, key) => n + Number(data.delete(key)), 0); return data.delete(k); },
     async getAlarm() { return alarm; }, async setAlarm(v) { alarm = v; },
+    async deleteAlarm() { alarm = null; },
   };
   const env = { TEST_ADMIN_TOKEN: "a".repeat(48), WEBHOOK_SECRET: "w".repeat(48), BOT_TOKEN: "not-real", OWNER_TELEGRAM_ID: "1" };
   const telegram = {
@@ -43,6 +44,33 @@ function fixture(members = [MEMBER]) {
   for (const m of members) data.set(`avatar:${m.login}`, new ArrayBuffer(10));
   return { engine, storage, data, calls, groups, telegram, env };
 }
+
+test("scenario reset requires a paused bot and an exact set of deleted chats", async () => {
+  const f = fixture(); f.data.set("group:test-person", { chatId: "100" });
+  const reset = deletedChatIds => f.engine.fetch(new Request("https://example.test/admin/reset-scenario", { method: "POST", headers: { Authorization: `Bearer ${f.env.TEST_ADMIN_TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ resetId: "test-reset", deletedChatIds }) }));
+  assert.equal((await reset(["100"])).status, 409);
+  f.data.get("config").enabled = false;
+  assert.equal((await reset(["999"])).status, 400);
+  assert.equal(f.data.has("group:test-person"), true);
+  f.data.set("delivery:test", { status: "sent" }); f.data.set("flood-until", 12345); f.data.set("portrait-meta:test-person", { fileId: "cached" });
+  assert.equal((await reset(["100"])).status, 200);
+  assert.equal(f.data.has("group:test-person"), false); assert.equal(f.data.has("subscriber:1"), false); assert.equal(f.data.has("delivery:test"), false);
+  assert.equal(f.data.has("avatar:test-person"), true); assert.equal(f.data.has("portrait-meta:test-person"), true); assert.equal(f.data.get("config").members.length, 1); assert.equal(f.data.get("flood-until"), 12345);
+  assert.equal(f.data.get("config").awaitingFirstSubscription, true);
+  f.data.set("subscriber:2", { active: true });
+  assert.equal((await (await reset(["100"])).json()).alreadyReset, true);
+  assert.equal(f.data.has("subscriber:2"), true);
+});
+test("after a scenario reset no groups are created until someone subscribes", async () => {
+  const f = fixture(); f.data.delete("subscriber:1");
+  const config = { ...f.data.get("config"), annualEnabled: true, awaitingFirstSubscription: true }; f.data.set("config", config);
+  let ticks = 0; f.engine.annual.tick = async () => { ticks++; };
+  await f.engine.tick(config); assert.equal(ticks, 0);
+  await f.engine.processUpdate({ message: { text: "/start", chat: { id: 1, type: "private" }, from: { id: 1 } } });
+  await f.engine.tick(config); assert.equal(ticks, 0);
+  f.data.set("subscriber:1", { active: true });
+  await f.engine.tick(config); assert.equal(ticks, 1); assert.equal(f.data.get("config").awaitingFirstSubscription, false);
+});
 
 test("chat avatar import reads only the matching private asset", async () => {
   const f = fixture(); const fetched = [];
