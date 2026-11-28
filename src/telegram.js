@@ -78,7 +78,7 @@ export async function withTelegram(env, run) {
       },
       async prepareGroup(group) {
         const channel = new Api.InputChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
-        const bots = [{ username: "TashaNaturalBot", id: "793835103", right: "banUsers", rank: "Проверка Стафа" }, { username: "yandexbooks_hb_bot", id: String(env.BOT_TOKEN).split(":")[0], right: "inviteUsers", rank: "Дни рождения" }];
+        const bots = [{ username: "TashaNaturalBot", id: "793835103", right: "banUsers", rank: "" }, { username: "yandexbooks_hb_bot", id: String(env.BOT_TOKEN).split(":")[0], right: "inviteUsers", rank: "" }];
         const result = [];
         for (const bot of bots) {
           const user = await client.getEntity(bot.username);
@@ -89,9 +89,9 @@ export async function withTelegram(env, run) {
           try { participant = (await client.invoke(new Api.channels.GetParticipant({ channel, participant: peer }))).participant; }
           catch (error) { if (error.errorMessage !== "USER_NOT_PARTICIPANT") throw error; }
           if (!participant) await client.invoke(new Api.channels.InviteToChannel({ channel, users: [input] }));
-          if (!participant?.adminRights?.[bot.right]) await client.invoke(new Api.channels.EditAdmin({ channel, userId: input, adminRights: new Api.ChatAdminRights({ [bot.right]: true }), rank: bot.rank }));
+          if (!participant?.adminRights?.[bot.right] || participant.rank) await client.invoke(new Api.channels.EditAdmin({ channel, userId: input, adminRights: participant?.adminRights?.[bot.right] ? participant.adminRights : new Api.ChatAdminRights({ ...participant?.adminRights, [bot.right]: true }), rank: bot.rank }));
           const actual = (await client.invoke(new Api.channels.GetParticipant({ channel, participant: peer }))).participant;
-          if (!actual.adminRights?.[bot.right]) throw new Error("BOT_RIGHTS_VERIFICATION_FAILED");
+          if (!actual.adminRights?.[bot.right] || actual.rank) throw new Error("BOT_RIGHTS_VERIFICATION_FAILED");
           result.push({ username: bot.username, id: bot.id, right: bot.right });
         }
         // Read after both invitations so cleanup is repeatable after a partial setup.
