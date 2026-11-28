@@ -224,49 +224,70 @@ test("webhook and scheduler cannot approve the same pending request concurrently
 });
 
 test("a birthday person never receives their invitation, including the owner exception", async () => {
-  const f = fixture(); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {}; f.config.ownerLogin = "masha"; f.engine.env.OWNER_TELEGRAM_ID = "1";
+  const f = fixture(); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {}; portraits(f); f.config.ownerLogin = "masha"; f.engine.env.OWNER_TELEGRAM_ID = "1";
   await f.tick("2026-11-28");
   assert.equal(f.calls.some(c => c.method === "sendMessage" && c.userId === 1), false);
   assert.equal(f.data.has("delivery:masha:2026:1"), false);
 });
 test("birthday person is rejected at join-request approval even when subscribed", async () => {
-  const f = fixture({ memberStatus: "left" }); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {}; f.config.members = [{ ...MEMBER, telegramUserId: "1" }];
+  const f = fixture({ memberStatus: "left" }); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {}; portraits(f); f.config.members = [{ ...MEMBER, telegramUserId: "1" }];
   await f.engine.annual.queueJoinRequest({ chat: { id: -100100 }, from: { id: 1 }, date: 100 });
   assert.equal(f.calls.some(c => c.method === "approveChatJoinRequest"), false);
   assert.equal(f.calls.some(c => c.method === "declineChatJoinRequest"), true);
 });
 test("owner birthday cannot be created by the owner's account", async () => {
-  const f = fixture({ group: false }); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {}; f.config.ownerLogin = "masha";
+  const f = fixture({ group: false }); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {}; portraits(f); f.config.ownerLogin = "masha";
   await f.tick("2026-11-28");
   assert.equal(f.creations.length, 0);
   assert.deepEqual(f.data.get("last-tick").pendingGroups, ["masha:2026"]);
 });
-test("returning-year group reminder uses three balloons and the approved annual text", async () => {
-  const f = fixture(); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {};
+test("returning-year group reminder uses the birthday portrait and the approved annual text", async () => {
+  const f = fixture(); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {}; portraits(f);
   await f.tick("2027-11-22"); await f.tick("2027-11-22");
   const groupMessages = f.calls.filter(c => c.method === "sendMessage" && c.userId === -100100);
   assert.equal(groupMessages.length, 1);
   assert.equal(groupMessages[0].text, "Вот и прошёл ещё один год, а Маша снова празднует свой день рождения! до него осталось 10 дней");
-  assert.equal(f.calls.find(c => c.method === "sendSticker").params.sticker, "birthday");
+  assert.equal(f.calls.filter(c => c.method === "portrait" && c.userId === -100100).length, 1);
 });
 test("catchup sends the latest milestone with truthful timing and no late numeric balloon", async () => {
-  const f = fixture(); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {};
+  const f = fixture(); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {}; portraits(f);
   await f.tick("2026-11-30"); await f.tick("2026-11-30");
   const messages = f.calls.filter(c => c.method === "sendMessage" && c.userId === -100100);
   assert.equal(messages.length, 1); assert.match(messages[0].text, /Через 2 дня Маша/);
-  assert.equal(f.calls.find(c => c.method === "sendSticker").params.sticker, "birthday");
+  assert.equal(f.calls.filter(c => c.method === "portrait" && c.userId === -100100).length, 1);
   assert.equal(f.data.has("group-reminder:masha:2026:10:text"), false);
 });
 test("already sent milestones do not generate false catchup alerts", async () => {
-  const f = fixture(); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {};
+  const f = fixture(); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {}; portraits(f);
   await f.tick("2026-11-22"); const before = f.calls.length;
   await f.tick("2026-11-28");
   assert.equal(f.calls.slice(before).some(c => c.text?.includes("Дослано")), false);
 });
 test("inactive Staff colleagues receive neither invitations nor new birthday groups", async () => {
-  const f = fixture({ memberStatus: "left" }); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {};
+  const f = fixture({ memberStatus: "left" }); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {}; portraits(f);
   f.config.members.push({ login: "former", displayName: "Дима", birthday: "12-04", staffActive: false, telegramUserId: "1" });
   await f.tick("2026-11-28");
   assert.equal(f.calls.some(c => c.method === "sendMessage" && c.userId === 1), false);
   assert.equal(f.data.has("event:former:2026"), false);
+});
+
+test("the first group announcement uses its portrait while later three-day and birthday images stay unchanged", async () => {
+  const f = fixture(); portraits(f); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {};
+  await f.tick("2026-11-22"); await f.tick("2026-11-22");
+  await f.tick("2026-11-29"); await f.tick("2026-12-02");
+  assert.equal(f.calls.filter(c => c.method === "portrait" && c.userId === -100100).length, 1);
+  assert.deepEqual(f.calls.filter(c => c.method === "sendSticker" && c.params.chat_id === -100100).map(c => c.params.sticker), ["three", "birthday"]);
+  assert.equal(f.data.get("group-reminder:masha:2026:10:sticker").imageKind, "portrait");
+});
+test("a group text retry never resends the first portrait", async () => {
+  const f = fixture(); portraits(f); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {};
+  const send = f.engine.bot.send; let failed = false;
+  f.engine.bot.send = async (id, ...args) => {
+    if (id === -100100 && !failed) { failed = true; throw Object.assign(Error("limit"), { code: 429, retryAfter: 1 }); }
+    return send(id, ...args);
+  };
+  await f.tick("2026-11-22"); f.data.get("group-reminder:masha:2026:10:text").retryAt = 0;
+  await f.tick("2026-11-22");
+  assert.equal(f.calls.filter(c => c.method === "portrait" && c.userId === -100100).length, 1);
+  assert.equal(f.data.get("group-reminder:masha:2026:10:text").status, "sent");
 });

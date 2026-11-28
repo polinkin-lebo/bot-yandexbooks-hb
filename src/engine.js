@@ -632,21 +632,26 @@ export class BirthdayEngine {
       }
     }
   }
+  async sendPortrait(chatId, login) {
+    if (!this.env.PORTRAITS) throw new Error("MISSING_STAFF_PORTRAIT");
+    const asset = await this.env.PORTRAITS.fetch(`https://portraits.internal/${encodeURIComponent(login)}.webp`);
+    if (!asset.ok || !asset.headers.get("Content-Type")?.includes("image/webp")) throw new Error("MISSING_STAFF_PORTRAIT");
+    const bytes = await asset.arrayBuffer();
+    const revision = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(b => b.toString(16).padStart(2, "0")).join("");
+    const meta = await this.ctx.storage.get(`portrait-meta:${login}`);
+    const portrait = meta?.revision === revision && meta.fileId
+      ? await this.bot.call("sendSticker", { chat_id: chatId, sticker: meta.fileId })
+      : await this.bot.sticker(chatId, bytes, login);
+    if (!portrait.sticker?.file_id) throw new Error("PORTRAIT_NOT_RECOGNIZED");
+    await this.ctx.storage.put(`portrait-meta:${login}`, { revision, fileId: portrait.sticker.file_id });
+    return portrait;
+  }
   async sendInvitation(userId, event, keyboard, deliveryKey) {
     const s = this.ctx.storage;
     const delivery = await s.get(deliveryKey);
     if (this.env.PORTRAITS && !delivery?.portraitMessageId) {
-      const asset = await this.env.PORTRAITS.fetch(`https://portraits.internal/${encodeURIComponent(event.login)}.webp`);
-      if (!asset.ok || !asset.headers.get("Content-Type")?.includes("image/webp")) throw new Error("MISSING_STAFF_PORTRAIT");
-      const bytes = await asset.arrayBuffer();
-      const revision = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(b => b.toString(16).padStart(2, "0")).join("");
-      const meta = await s.get(`portrait-meta:${event.login}`);
-      const portrait = meta?.revision === revision && meta.fileId
-        ? await this.bot.call("sendSticker", { chat_id: userId, sticker: meta.fileId })
-        : await this.bot.sticker(userId, bytes, event.login);
-      if (!portrait.sticker?.file_id) throw new Error("PORTRAIT_NOT_RECOGNIZED");
+      const portrait = await this.sendPortrait(userId, event.login);
       await s.put(deliveryKey, { ...delivery, portraitMessageId: portrait.message_id });
-      await s.put(`portrait-meta:${event.login}`, { revision, fileId: portrait.sticker.file_id });
     }
     return this.bot.send(userId, event.text, keyboard);
   }

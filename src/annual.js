@@ -180,18 +180,24 @@ export class AnnualChats {
     const returning = config.featuresEnabled && Number((group.firstBirthday || group.birthday || event.birthday).slice(0, 4)) < Number(event.birthday.slice(0, 4));
     const root = `group-reminder:${event.key}:${days}`;
     if ((await this.s.get(`${root}:sticker`))?.status === "sent" && (await this.s.get(`${root}:text`))?.status === "sent") return;
+    const earlierAnnouncement = [...(await this.s.list({ prefix: `group-reminder:${event.key}:` })).entries()].some(([key, row]) =>
+      !key.startsWith(`${root}:`) && row?.status === "sent" && (!row.chatId || String(row.chatId) === String(group.chatId))
+    );
+    const usePortrait = config.featuresEnabled && (days === 10 || !earlierAnnouncement);
     for (const part of ["sticker", "text"]) {
       const key = `${root}:${part}`, old = await this.s.get(key);
       if (old?.status === "sent") continue;
       if (old && !(old.status === "retry" && old.retryAt <= Date.now())) return;
-      await this.s.put(key, { status: "sending", at: new Date().toISOString() });
+      await this.s.put(key, { status: "sending", chatId: group.chatId, ...(part === "sticker" ? { imageKind: usePortrait ? "portrait" : "balloons" } : {}), at: new Date().toISOString() });
       try {
         const result = part === "sticker"
-          ? await this.e.bot.call("sendSticker", { chat_id: botChatId(group), sticker: config.groupStickers[String(returning && days === 10 ? 0 : remaining !== days ? 0 : days)] })
+          ? usePortrait
+            ? await this.e.sendPortrait(botChatId(group), event.login)
+            : await this.e.bot.call("sendSticker", { chat_id: botChatId(group), sticker: config.groupStickers[String(remaining !== days ? 0 : days)] })
           : await this.e.bot.send(botChatId(group), groupReminderText(member, days, remaining, returning));
-        await this.s.put(key, { status: "sent", messageId: result.message_id, at: new Date().toISOString() });
+        await this.s.put(key, { ...await this.s.get(key), status: "sent", messageId: result.message_id, at: new Date().toISOString() });
       } catch (error) {
-        await this.s.put(key, { status: error.code === 429 ? "retry" : error.code < 500 ? "failed" : "uncertain", retryAt: Date.now() + (error.retryAfter || 60) * 1000, error: safeError(error, this.e.env) });
+        await this.s.put(key, { ...await this.s.get(key), status: error.code === 429 ? "retry" : error.code < 500 ? "failed" : "uncertain", retryAt: Date.now() + (error.retryAfter || 60) * 1000, error: safeError(error, this.e.env) });
         await this.e.alert("Не удалось подтвердить напоминание в чате дня рождения. Проверьте состояние бота: неопределённые отправки не повторяются автоматически.", `group-reminder:${event.key}:${days}:${part}`);
         return;
       }
