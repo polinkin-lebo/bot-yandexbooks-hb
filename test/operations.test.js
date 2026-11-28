@@ -118,3 +118,18 @@ test("replacement clears old chat reminder claims but preserves them in the arch
  assert.equal(f.data.get("restore-job:masha").status,"pending");
  assert.equal(f.data.get("retired-group-reminder:masha:2026:10:text:100").status,"sent");
 });
+test("manual Staff reminder is due Monday at 09 Moscow, is persisted once and never invokes automatic access",async()=>{
+ const f=fixture(), c={...f.data.get('config'),staffSyncEnabled:true,staffSyncMode:'manual-reminder',staffReminderSince:'2026-11-28'};
+ await f.ops.weekly(c,new Date('2026-11-30T05:59:59Z'));
+ assert.equal([...f.data.keys()].some(k=>k.startsWith('owner-notification:staff-manual:')),false);
+ await f.ops.weekly(c,new Date('2026-11-30T06:00:00Z'));
+ const key='owner-notification:staff-manual:2026-11-30';
+ assert.match(f.data.get(key).text,/Сверь команду со Стафом и обнови бота/);
+ f.data.get(key).status='sent';
+ await f.ops.weekly(c,new Date('2026-12-01T08:00:00Z'));
+ assert.equal(f.data.get(key).status,'sent');
+ assert.equal([...f.data.keys()].filter(k=>k.startsWith('owner-notification:staff-manual:')).length,1);
+ await f.ops.weekly(c,new Date('2026-12-07T06:00:00Z'));
+ assert.equal([...f.data.keys()].filter(k=>k.startsWith('owner-notification:staff-manual:')).length,2);
+ assert.equal(f.data.has('staff-sync'),false);
+});

@@ -66,6 +66,7 @@ export class Operations {
     const staff = await this.s.get("staff-sync"), heartbeat = status.lastTick?.at;
     const lines = ["Состояние бота", `Работа: ${status.enabled ? "включена" : "приостановлена"}`, `Последняя проверка: ${heartbeat ? new Date(heartbeat).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" }) : "ещё не было"}`, `Чаты: ${groups.filter(g => g.botsReady && !g.unavailable).length} готовы / ${groups.length}`, `Требуют проверки: ${issues.length}`, `Контроль доставки: ${status.deliveryMonitor?.problems || 0} незавершённых действий`, `Стаф: ${staff?.lastSuccessAt ? new Date(staff.lastSuccessAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" }) : "доступ ещё не подключён"}`];
     if (!this.e.env.STAFF_MCP_TOKEN) lines.push("Автосверка Стафа: ожидает подключения доступа.");
+    else if ((await this.s.get("config"))?.staffSyncMode === "manual-reminder") lines.push("Ручная сверка Стафа: напоминание владельцу по понедельникам в 09:00 по Москве.");
     else lines.push("Автосверка Стафа: понедельник, 09:00 по Москве.");
     if (status.annual?.error) lines.push("Настройка одного из чатов не завершена — проверьте доступ Telegram.");
     if (staff?.error) lines.push("Сверка Стафа не завершена; сохранён последний проверенный список.");
@@ -91,6 +92,17 @@ export class Operations {
   async weekly(config, now = new Date()) {
     if (!config.staffSyncEnabled) return;
     const slot = mondaySlot(now), old = await this.s.get("staff-sync");
+    if (config.staffSyncMode === "manual-reminder") {
+      // Do not send an overdue reminder for the week before this mode was enabled.
+      if (slot < (config.staffReminderSince || "9999-12-31")) return;
+      const key = `owner-notification:staff-manual:${slot}`;
+      if (!(await this.s.get(key))) await this.s.put(key, {
+        status: "queued", at: now.toISOString(),
+        text: "Пора сверить команду со Стафом 👀\n\nОткрой наш чат в Codex и напиши:\n«Сверь команду со Стафом и обнови бота».\n\nПроверим новых и уволившихся сотрудников и обновим бота."
+      });
+      await this.e.lifecycle.flush();
+      return;
+    }
     if (old?.slot === slot && old.status === "complete" || old?.retryAt > now.getTime()) return;
     try {
       const people = await fetchStaffRoster(this.e.env.STAFF_MCP_TOKEN, undefined, config.staffBranch);

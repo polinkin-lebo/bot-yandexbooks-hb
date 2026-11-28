@@ -72,6 +72,15 @@ export class BirthdayEngine {
         return json({ ok, enabled: Boolean(config?.enabled), waitingForStart, deliveryProblems: monitoring.problems, lastTickAt: tick?.at || null }, ok ? 200 : 503);
       }
 
+      if (path === "/admin/staff-reminder" && request.method === "POST") {
+        const config = await s.get("config");
+        if (!config) return json({ error: "NOT_CONFIGURED" }, 409);
+        await s.put("config", { ...config, staffSyncEnabled: true, staffSyncMode: "manual-reminder", staffReminderSince: config.staffSyncMode === "manual-reminder" ? config.staffReminderSince : moscowDate() });
+        const old = await s.get("staff-sync") || {};
+        await s.put("staff-sync", { ...old, status: "manual-reminder", error: null, retryAt: null });
+        await this.wake();
+        return json({ mode: "manual-reminder", weekday: "Monday", hour: "09:00", timeZone: "Europe/Moscow" });
+      }
       if (path === "/admin/owner-notice-replay" && request.method === "POST") {
         const { replayId } = await request.json();
         if (!/^[a-z0-9-]{1,64}$/.test(replayId || "")) return json({ error: "INVALID_REPLAY" }, 400);
