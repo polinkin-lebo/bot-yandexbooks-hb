@@ -128,15 +128,16 @@ test("Telegram Start subscribes immediately and sends one balloon without a seco
   assert.equal(f.calls.some(c => c.text === START_TEXT), false);
   assert.equal(f.data.get("subscriber:2").active, true);
 });
-test("central description preserves the requested three paragraphs", () => {
+test("central description preserves the requested four paragraphs", () => {
   assert.deepEqual(START_TEXT.split("\n\n"), [
+    "Привет, это бот дней рождения в команде Яндекс Книг 😎",
     "Нажми «Старт», и я буду отправлять тебе напоминания о днях рождения коллег за 10 дней до их начала",
-    "Бот не будет тебя никуда автоматически добавлять, он лишь напомнит, что скоро день рождения и предложит присоединиться в чат.",
+    "Бот не будет тебя никуда автоматически добавлять, он лишь напомнит, что скоро день рождения, и предложит присоединиться в чат",
     "Решение об участии в поздравлении конкретного коллеги ты будешь принимать самостоятельно",
   ]);
-  assert.equal(START_DESCRIPTION, START_TEXT);
+  assert.equal(START_DESCRIPTION, START_TEXT.replace(" 😎", ""));
   assert.doesNotMatch(START_DESCRIPTION, /😎/);
-  assert.equal(START_DESCRIPTION.split("\n\n").length, 3);
+  assert.equal(START_DESCRIPTION.split("\n\n").length, 4);
 });
 test("owner receives one connection notice despite repeated starts and subscribing", async () => {
   const f = fixture(); const from = { id: 2, first_name: "Маша", last_name: "Примерова", username: "example" };
