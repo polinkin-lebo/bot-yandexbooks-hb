@@ -4,9 +4,10 @@ Requires Pillow. All employee data and artwork inputs stay in private/.
 """
 import argparse
 import json
+import math
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageOps
 
 # Exact layer order and relative geometry from Figma groups 3935:1466–1468.
 TEMPLATES = [
@@ -19,6 +20,36 @@ CHAT_TEMPLATES = [
     [("big", 314, 14, 269, 404), ("portrait", 100, 100, 318, 318), ("dot", 58, 139, 42, 42), ("small", 0, 216, 211, 317)],
     [("small", -11, 114, 211, 317), ("portrait", 100, 100, 318, 318), ("big", 311, 14, 269, 404), ("dot", 100, 383, 35, 35)],
 ]
+
+
+def chat_background(size=1000):
+    """Linear gradient coordinates and stops exported from Figma 3935:1470."""
+    x1, y1, x2, y2 = -42.394, 109.604, 770.33, 737.242
+    dx, dy = x2 - x1, y2 - y1
+    denominator = dx * dx + dy * dy
+    stops = [(255, 218, 234), (255, 181, 111), (255, 93, 93)]
+    pixels = bytearray()
+    for y in range(size):
+        for x in range(size):
+            t = max(0, min(1, ((x * 517 / size - x1) * dx + (y * 517 / size - y1) * dy) / denominator))
+            first = 0 if t < .5 else 1
+            fraction = (t - first * .5) * 2
+            pixels.extend(round(a + (b - a) * fraction) for a, b in zip(stops[first], stops[first + 1]))
+    return Image.frombytes("RGB", (size, size), bytes(pixels)).convert("RGBA")
+
+
+def portrait_shading(size):
+    """Figma radial gradient 3935:1535, with its Multiply blend preserved."""
+    a, b, c, d, cx, cy = 206.643, 155.226, -155.226, 139.611, 102.173, 121.255
+    determinant = a * d - b * c
+    pixels = bytearray()
+    for y in range(size):
+        for x in range(size):
+            px, py = x * 318 / size - cx, y * 318 / size - cy
+            u, v = (d * px - c * py) / determinant, (-b * px + a * py) / determinant
+            t = min(1, math.hypot(u, v))
+            pixels.extend(round(255 - (255 - end) * t * t) for end in (39, 1, 2))
+    return Image.frombytes("RGB", (size, size), bytes(pixels))
 
 
 def portrait(original, faces):
@@ -40,6 +71,8 @@ def build(root, members, faces, output, chat=False):
     if chat:
         layers = {"big": Image.open(root / "templates" / "balloon-original.png").convert("RGBA"),
                   **{name: Image.open(root / "templates" / f"chat-{name}-2x.png").convert("RGBA") for name in ("small", "dot")}}
+    background = chat_background() if chat else None
+    shading = portrait_shading(round(318 * 1000 / 517)) if chat else None
     # Known birthdays alternate 1→2→3 chronologically, identically for every recipient.
     members = sorted(members, key=lambda m: (m.get("birthday") or "99-99", m["login"]))
     manifest = []
@@ -56,13 +89,15 @@ def build(root, members, faces, output, chat=False):
             source = photo if name == "portrait" else layers[name]
             layer = (ImageOps.fit(source, size, Image.Resampling.LANCZOS) if chat and name == "big" else source.resize(size, Image.Resampling.LANCZOS)).convert("RGBA")
             if name == "portrait":
+                if chat:
+                    layer = ImageChops.multiply(layer.convert("RGB"), shading).convert("RGBA")
                 mask = Image.new("L", (size[0] * 4, size[1] * 4))
                 ImageDraw.Draw(mask).ellipse((0, 0, mask.width - 1, mask.height - 1), fill=255)
                 layer.putalpha(mask.resize(size, Image.Resampling.LANCZOS))
             composition.alpha_composite(layer, (round(x * scale), round(y * scale)))
         if chat:
-            # Exact solid frame fill from Figma, full square; Telegram applies its own circle.
-            canvas = Image.new("RGBA", (1000, 1000), (255, 236, 185, 255))
+            # Full square with the current Figma gradient; Telegram applies its own circle.
+            canvas = background.copy()
             canvas.alpha_composite(composition)
             canvas = canvas.convert("RGB")
         else:
