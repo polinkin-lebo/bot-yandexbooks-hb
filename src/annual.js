@@ -7,7 +7,13 @@ export function reminderSlot(birthday, today) {
   const days = Math.round((Date.parse(`${birthday}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000);
   return [10, 3, 0].includes(days) ? days : null;
 }
-export function groupReminderText(member, days) {
+export function groupReminderText(member, days, remaining = days, returning = false) {
+  const name = personName(member).split(/\s+/)[0];
+  if (days === 10 && returning && remaining === 10) return `Вот и прошёл ещё один год, а ${name} снова празднует свой день рождения! до него осталось 10 дней`;
+  if (remaining !== days) {
+    if (remaining > 0) return `Через ${remaining} ${remaining === 1 ? "день" : remaining < 5 ? "дня" : "дней"} ${name} празднует свой день рождения! Пора подумать о том, что ${member.gender === "female" ? "её" : "его"} может порадовать`;
+    if (remaining < 0) return `День рождения ${name} ${remaining === -1 ? "был вчера" : `был ${-remaining} дня назад`}. Напоминание задержалось — ещё можно поздравить ${member.gender === "female" ? "именинницу" : "именинника"}!`;
+  }
   if (days === 10) return `через 10 дней ${personName(member).split(/\s+/)[0]} празднует свой день рождения! пора подумать о том, что ${member.gender === "female" ? "её" : "его"} может порадовать`;
   if (days === 3) return "осталось всего 3 дня до даты Х, а это напоминалка о том, что пора позаботиться о поздравлении";
   return `Ура! День рождения настал! не забудьте поздравить ${member.gender === "female" ? "именинницу" : "именинника"}!`;
@@ -38,6 +44,8 @@ export class AnnualChats {
     return event;
   }
   async recordGroup(group) {
+    const old = await this.s.get(`group:${group.login}`);
+    group = { ...group, firstBirthday: old?.firstBirthday || old?.birthday || group.birthday };
     await this.s.put(`group:${group.login}`, group);
     for (const [key, event] of await this.s.list({ prefix: "event:" })) {
       if (event.login !== group.login) continue;
@@ -70,7 +78,7 @@ export class AnnualChats {
     const members = new Map(config.members.map(m => [m.login, m]));
     for (const group of (await this.s.list({ prefix: "group:" })).values()) {
       const member = members.get(group.login);
-      if (!member || (group.retryAt || 0) > Date.now()) continue;
+      if (!member || member.staffActive === false || group.unavailable || group.externalOwnerGroup || (group.retryAt || 0) > Date.now()) continue;
       try {
         if (!group.botsReady) { await this.prepare(group); return true; }
         const meta = await this.s.get(`avatar-meta:${group.login}`);
@@ -92,8 +100,9 @@ export class AnnualChats {
   }
   async tick(config, today = moscowDate(), now = new Date()) {
     await this.seedGroups();
-    const due = dueEvents(config.members, today);
+    const due = dueEvents(config.members, today).filter(e => !(config.skipOwnerBirthday && e.login === config.ownerLogin));
     await this.e.syncPresentation(config, { skipAccount: true });
+    await this.e.ops.checkGroups(config);
     let worked = await this.syncGroups(config, due);
     const pendingGroups = [];
     for (const candidate of due) {
@@ -101,6 +110,10 @@ export class AnnualChats {
       event = { ...event, ...candidate };
       await this.s.put(`event:${event.key}`, event);
       event = await this.attach(event);
+      if (config.featuresEnabled && event.login === config.ownerLogin && !event.chatId) {
+        await this.e.alert(`Для твоего дня рождения нужен чат, созданный координатором (${config.members.find(m => m.login === config.coordinatorLogin)?.displayName || "организатор"}). Твоим аккаунтом его создавать не буду. Координатор должен добавить обоих ботов администраторами и отправить в группе /birthday_owner.`, "owner-birthday-group");
+        pendingGroups.push(event.key); continue;
+      }
       if (!event.chatId && !worked && Date.now() >= (await this.s.get("flood-until") || 0)) {
         worked = true;
         try {
@@ -112,11 +125,21 @@ export class AnnualChats {
         }
       }
       const group = await this.s.get(`group:${event.login}`);
-      if (!group?.botsReady) { pendingGroups.push(event.key); continue; }
+      if (!group?.botsReady || group.unavailable) { pendingGroups.push(event.key); continue; }
       event = await this.attach(event);
       await this.deliver(event, group);
-      const days = reminderSlot(event.birthday, today);
-      if (days !== null && moscowHour(now) >= 10) await this.remind(event, group, config.members.find(m => m.login === event.login), days, config);
+      const remaining = Math.round((Date.parse(event.birthday) - Date.parse(today)) / 86400000);
+      const days = config.featuresEnabled ? remaining >= 4 ? 10 : remaining >= 1 ? 3 : 0 : reminderSlot(event.birthday, today);
+      if (days !== null && moscowHour(now) >= 10) await this.remind(event, group, config.members.find(m => m.login === event.login), days, config, remaining);
+
+    }
+    if (config.featuresEnabled && moscowHour(now) >= 10) {
+      for (const event of (await this.s.list({ prefix: "event:" })).values()) {
+        const remaining = Math.round((Date.parse(event.birthday) - Date.parse(today)) / 86400000);
+        if (remaining >= 0 || remaining < -3 || Date.parse(`${event.birthday}T23:59:59Z`) < Date.parse(config.catchupSince || now)) continue;
+        const group = await this.s.get(`group:${event.login}`), member = config.members.find(m => m.login === event.login && m.staffActive !== false);
+        if (group?.botsReady && !group.unavailable && member) await this.remind(event, group, member, 0, config, remaining);
+      }
     }
     await this.processJoinRequests();
     await this.s.put("last-tick", { at: new Date().toISOString(), today, due: due.map(e => e.key), pendingGroups, complete: pendingGroups.length === 0 });
@@ -125,6 +148,7 @@ export class AnnualChats {
     const subscribers = [...(await this.s.list({ prefix: "subscriber:" })).values()].filter(x => x.active);
     let attempted = 0;
     for (const sub of subscribers) {
+      if (!await this.e.ops.recipientAllowed(sub, event.login)) continue;
       const ownerNotice = String(sub.userId) === String(this.e.env.OWNER_TELEGRAM_ID);
       const key = `delivery:${event.key}:${sub.userId}${ownerNotice && sub.ownerNoticeRound ? `:start:${sub.ownerNoticeRound}` : ""}`, old = await this.s.get(key);
       // The owner gets one notice per birthday year in each explicit Start
@@ -152,8 +176,10 @@ export class AnnualChats {
       }
     }
   }
-  async remind(event, group, member, days, config) {
+  async remind(event, group, member, days, config, remaining = days) {
+    const returning = config.featuresEnabled && Number((group.firstBirthday || group.birthday || event.birthday).slice(0, 4)) < Number(event.birthday.slice(0, 4));
     const root = `group-reminder:${event.key}:${days}`;
+    if ((await this.s.get(`${root}:sticker`))?.status === "sent" && (await this.s.get(`${root}:text`))?.status === "sent") return;
     for (const part of ["sticker", "text"]) {
       const key = `${root}:${part}`, old = await this.s.get(key);
       if (old?.status === "sent") continue;
@@ -161,8 +187,8 @@ export class AnnualChats {
       await this.s.put(key, { status: "sending", at: new Date().toISOString() });
       try {
         const result = part === "sticker"
-          ? await this.e.bot.call("sendSticker", { chat_id: botChatId(group), sticker: config.groupStickers[String(days)] })
-          : await this.e.bot.send(botChatId(group), groupReminderText(member, days));
+          ? await this.e.bot.call("sendSticker", { chat_id: botChatId(group), sticker: config.groupStickers[String(returning && days === 10 ? 0 : remaining !== days ? 0 : days)] })
+          : await this.e.bot.send(botChatId(group), groupReminderText(member, days, remaining, returning));
         await this.s.put(key, { status: "sent", messageId: result.message_id, at: new Date().toISOString() });
       } catch (error) {
         await this.s.put(key, { status: error.code === 429 ? "retry" : error.code < 500 ? "failed" : "uncertain", retryAt: Date.now() + (error.retryAfter || 60) * 1000, error: safeError(error, this.e.env) });
@@ -170,11 +196,32 @@ export class AnnualChats {
         return;
       }
     }
+    if (remaining !== days && !(await this.s.get(`${root}:catchup-reported`))) {
+      await this.e.alert(`Дослано пропущенное напоминание в «${group.title}». До дня рождения: ${remaining} дн.`, `catchup:${event.key}:${days}`);
+      await this.s.put(`${root}:catchup-reported`, true);
+    }
+  }
+  async registerOwnerGroup(message) {
+    const config = await this.s.get("config");
+    if (!config?.featuresEnabled || config.skipOwnerBirthday) return;
+    const coordinator = config.members.find(m => m.login === config.coordinatorLogin), owner = config.members.find(m => m.login === config.ownerLogin);
+    if (String(message.from.id) !== coordinator?.telegramUserId) return;
+    const chatId = message.chat.id;
+    const [admin, creator, me, tasha] = await Promise.all([message.from.id, this.e.env.OWNER_TELEGRAM_ID, this.e.env.BOT_TOKEN.split(":")[0], 793835103].map(id => this.e.bot.call("getChatMember", { chat_id: chatId, user_id: Number(id) })));
+    if (!["creator", "administrator"].includes(admin.status) || isParticipant(creator) || me.status !== "administrator" || !me.can_invite_users || tasha.status !== "administrator" || !tasha.can_restrict_members) {
+      await this.e.bot.send(chatId, "Для подключения координатор должен быть администратором, владелец бота — вне группы, а оба бота — администраторами: бот дней рождения с правом приглашать, Таша — удалять участников."); return;
+    }
+    const old = await this.s.get(`group:${owner.login}`);
+    if (old && botChatId(old) !== chatId) { await this.e.bot.send(chatId, "Чат уже подключён. Для замены сначала обратитесь к владельцу бота."); return; }
+    const event = dueEvents([owner], moscowDate())[0] || formatEvent(owner, `${new Date().getFullYear()}-${owner.birthday}`);
+    const link = await this.e.bot.call("createChatInviteLink", { chat_id: chatId, creates_join_request: true, name: `др ${owner.login}` });
+    await this.recordGroup({ ...event, chatId: String(chatId).replace(/^-100/, ""), externalOwnerGroup: true, botsReady: true, botsPrepared: true, avatarSet: true, inviteUrl: link.invite_link, joinRequestUrl: link.invite_link });
+    await this.e.bot.send(chatId, "Чат подключён. Напоминания будут приходить сюда, именинник не получит приглашение на свой день рождения."); await this.e.wake();
   }
   async queueJoinRequest(request) {
     const group = [...(await this.s.list({ prefix: "group:" })).values()].find(g => botChatId(g) === request.chat.id);
     if (!group?.botsReady) return;
-    await this.s.put(`join-request:${request.chat.id}:${request.from.id}`, { chatId: request.chat.id, userId: request.from.id, status: "pending", at: request.date });
+    await this.s.put(`join-request:${request.chat.id}:${request.from.id}`, { chatId: request.chat.id, userId: request.from.id, status: "pending", username: request.from.username || null, at: request.date });
     await this.processJoinRequests();
   }
   async processJoinRequests() {
@@ -187,6 +234,13 @@ export class AnnualChats {
     for (const [key, row] of await this.s.list({ prefix: "join-request:" })) {
       if (row.status !== "pending" || (row.retryAt || 0) > Date.now() || count++ >= 10) continue;
       try {
+        const group = [...(await this.s.list({ prefix: "group:" })).values()].find(g => botChatId(g) === row.chatId);
+        if (!group || group.unavailable) continue;
+        const subscriber = await this.s.get(`subscriber:${row.userId}`);
+        if (!await this.e.ops.recipientAllowed({ ...subscriber, userId: row.userId, username: row.username || subscriber?.username }, group.login)) {
+          await this.e.bot.call("declineChatJoinRequest", { chat_id: row.chatId, user_id: row.userId });
+          await this.s.put(key, { ...row, status: "declined", reason: "birthday-or-inactive-person" }); continue;
+        }
         const member = await this.e.bot.call("getChatMember", { chat_id: row.chatId, user_id: row.userId });
         if (isParticipant(member)) { await this.s.put(key, { ...row, status: "joined" }); continue; }
         const subscribed = (await this.s.get(`subscriber:${row.userId}`))?.active;

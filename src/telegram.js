@@ -43,6 +43,11 @@ export async function withTelegram(env, run) {
         if (me.bot || me.id.toString() !== String(env.OWNER_TELEGRAM_ID)) throw new Error("OWNER_MISMATCH");
         return { id: me.id.toString() };
       },
+      async resolveUsername(username) {
+        const user = await client.getEntity(username);
+        if (user.bot || !(user instanceof Api.User)) throw new Error("PERSON_IDENTITY_MISMATCH");
+        return { id: user.id.toString(), username: user.username };
+      },
       async create(title, marker) {
         const result = await client.invoke(new Api.channels.CreateChannel({ title, about: marker, megagroup: true }));
         const channel = result.chats.find(c => c instanceof Api.Channel);

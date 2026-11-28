@@ -1,0 +1,20 @@
+name: Birthday bot health
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: birthday-health
+  cancel-in-progress: false
+jobs:
+  heartbeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify scheduler heartbeat
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --retry 2 --retry-delay 10 --max-time 20 \
+            'https://yandexbooks-hb.polina-a-k.workers.dev/health'

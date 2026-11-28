@@ -1,0 +1,95 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { parseLiteral, fetchStaffRoster, mondaySlot } from "../src/staff.js";
+import { Operations, samePerson } from "../src/operations.js";
+import { formatEvent } from "../src/domain.js";
+
+test("MCP literal parsing handles quoted apostrophes, Unicode, null and booleans without executing code", () => {
+  const result = parseLiteral("{'result': [{'name': 'O\\'Neil', 'label': '\\u041cаша', 'value': None, 'ok': False}], 'page': 1}");
+  assert.equal(result.result[0].name, "O'Neil"); assert.equal(result.result[0].label, "Маша"); assert.equal(result.result[0].value, null);
+  assert.throws(() => parseLiteral("__import__('os').system('x')"));
+});
+test("weekly slot is Monday 09:00 Moscow and missed runs catch up later", () => {
+  assert.equal(mondaySlot(new Date("2026-11-30T05:59:59Z")), "2026-11-23");
+  assert.equal(mondaySlot(new Date("2026-11-30T06:00:00Z")), "2026-11-30");
+  assert.equal(mondaySlot(new Date("2026-12-03T06:00:00Z")), "2026-11-30");
+});
+test("Staff pagination must finish completely before a snapshot is accepted", async () => {
+  const pages = [];
+  const people = await fetchStaffRoster("secret", async (_, args) => {
+    const page = args._page; pages.push(page); return { page, pages: 2, total: 2, result: [{ login: `person${page}` }] };
+  });
+  assert.deepEqual(pages, [1, 2]); assert.equal(people.length, 2);
+  await assert.rejects(fetchStaffRoster("secret", async () => ({ page: 1, pages: 1, total: 2, result: [{ login: "one" }] })), /INCOMPLETE/);
+});
+test("stable Telegram IDs override changed or recycled usernames", () => {
+  assert.equal(samePerson({ login: "one", telegramUserId: "1", telegramUsername: "old" }, { userId: 2, username: "old" }, 99, "owner"), false);
+  assert.equal(samePerson({ login: "one", telegramUserId: "1" }, { userId: 1, username: "new" }, 99, "owner"), true);
+});
+function fixture() {
+  const data = new Map(), calls = [];
+  const storage = { async get(k) { return structuredClone(data.get(k)); }, async put(k, v) { data.set(k, structuredClone(v)); }, async delete(k) { data.delete(k); }, async list({ prefix }) { return new Map([...data].filter(([k]) => k.startsWith(prefix))); } };
+  const engine = { ctx: { storage }, env: { OWNER_TELEGRAM_ID: "99", BOT_TOKEN: "123:test" }, bot: { async send(id, text, keyboard) { calls.push({ id, text, keyboard }); }, async call() {} }, lifecycle: { async flush() {} }, async alert() {}, async wake() {} };
+  const member = { login: "masha", displayName: "Маша Примерова", birthday: "12-02", telegramUsername: "masha", telegramUserId: "1", staffActive: true };
+  data.set("config", { featuresEnabled: true, ownerLogin: "owner", members: [member, { login: "old", displayName: "Дима", staffActive: true, telegramUserId: "2" }, { login: "keep", displayName: "Саша", staffActive: true }, { login: "keep2", displayName: "Женя", staffActive: true }] });
+  return { ops: new Operations(engine), engine, data, calls, member };
+}
+test("weekly roster preserves manual birthdays, disables leavers and queues new colleagues for owner", async () => {
+  const f = fixture(); f.data.set("subscriber:2", { userId: 2, active: true });
+  await f.ops.applyRoster([{ login: "masha", name: { first: { ru: "Мария" } }, personal: { birthday: null } }, { login: "keep" }, { login: "keep2" }, { login: "new", name: { first: { ru: "Сергей" }, last: { ru: "Новый" } } }], "2026-11-30");
+  const config = f.data.get("config");
+  assert.equal(config.members.find(m => m.login === "masha").birthday, "12-02");
+  assert.equal(config.members.find(m => m.login === "old").staffActive, false);
+  assert.equal(f.data.get("subscriber:2").active, false);
+  assert.match(f.data.get("owner-notification:staff:2026-11-30").text, /Серёжа Новый/);
+});
+test("incomplete or suspicious Staff snapshots never mass-disable employees", async () => {
+  const f = fixture(); await assert.rejects(f.ops.applyRoster([{ login: "masha" }], "2026-11-30"), /REQUIRES_REVIEW/);
+  assert.equal(f.data.get("config").members.every(m => m.staffActive), true);
+});
+test("invitation menu uses permanent current URLs and isolates another subscriber's invitations", async () => {
+  const f = fixture(), event = formatEvent(f.member, "2026-12-02");
+  f.data.set("subscriber:10", { userId: 10, active: true });
+  f.data.set(`event:${event.key}`, event); f.data.set(`delivery:${event.key}:10`, { eventKey: event.key, userId: 10, status: "sent" });
+  f.data.set("delivery:keep:2026:20", { eventKey: "keep:2026", userId: 20, status: "sent" });
+  f.data.set("group:masha", { botsReady: true, inviteUrl: "https://t.me/+current" });
+  await f.ops.menu(10, "invitations");
+  assert.match(f.calls[0].text, /Маша Примерова/); assert.equal(f.calls[0].keyboard[0][0].url, "https://t.me/+current");
+  assert.equal(f.calls[0].text.includes("Саша"), false);
+});
+test("owner restore request is idempotent and cannot delete a newer replacement group", async () => {
+  const f = fixture(); f.data.set("group:masha", { chatId: "200", unavailable: true });
+  await f.ops.restore("masha", "100"); assert.equal(f.data.has("restore-request:masha"), false);
+  await f.ops.restore("masha", "200"); assert.equal(f.data.get("restore-request:masha").chatId, "200");
+});
+
+test("a revoked link is replaced on the same group and all stored invitations point to it", async () => {
+  const f = fixture(), group = { login: "masha", chatId: "100", title: "Чат", botsReady: true, inviteUrl: "https://t.me/+old" };
+  f.data.set("group:masha", group);
+  f.engine.annual = { async recordGroup(g) { f.data.set("group:masha", g); } };
+  f.engine.bot.call = async method => {
+    if (method === "getChatMember") return { status: "administrator", can_invite_users: true };
+    if (method === "getChat") return { id: -100100 };
+    if (method === "editChatInviteLink") throw Object.assign(Error("revoked"), { code: 400, description: "INVITE_HASH_EXPIRED" });
+    if (method === "createChatInviteLink") return { invite_link: "https://t.me/+new" };
+    throw Error(`Unexpected ${method}`);
+  };
+  await f.ops.checkGroups(f.data.get("config"));
+  assert.equal(f.data.get("group:masha").inviteUrl, "https://t.me/+new");
+  assert.equal(f.data.get("group:masha").unavailable, undefined);
+});
+test("missing group rights alert the owner and prevent silent automatic recreation", async () => {
+  const f = fixture(); f.data.set("group:masha", { login: "masha", chatId: "100", title: "Чат", botsReady: true });
+  f.engine.bot.call = async () => ({ status: "left" });
+  await f.ops.checkGroups(f.data.get("config"));
+  assert.equal(f.data.get("group:masha").unavailable, true);
+  assert.equal(f.data.has("restore-request:masha"), false);
+  assert.match(f.calls[0].keyboard[1][0].callback_data, /^restore:masha:100$/);
+});
+test("manual retry requires a separate confirmation and cannot replay Telegram commands", async () => {
+  const f = fixture(); f.data.set("review-case:one", { key: "delivery:event:1" }); f.data.set("delivery:event:1", { status: "uncertain" });
+  await f.ops.review("one", "retry"); assert.equal(f.data.get("delivery:event:1").status, "uncertain");
+  await f.ops.review("one", "retryconfirm"); assert.equal(f.data.get("delivery:event:1").status, "retry");
+  f.data.set("review-case:two", { key: "update:123" }); f.data.set("update:123", { status: "failed" });
+  await f.ops.review("two", "retryconfirm"); assert.equal(f.data.get("update:123").status, "failed");
+});

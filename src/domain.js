@@ -26,7 +26,7 @@ export function dueEvents(members, today) {
   const end = new Date(start.getTime() + 10 * 86400000);
   const result = [];
   for (const member of members) {
-    if (!member.birthday) continue;
+    if (!member.birthday || member.staffActive === false) continue;
     const [month, day] = member.birthday.split("-").map(Number);
     for (let year = start.getUTCFullYear(); year <= end.getUTCFullYear(); year++) {
       const max = new Date(Date.UTC(year, month, 0)).getUTCDate();

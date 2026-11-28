@@ -7,7 +7,10 @@ const coordinator = env => env.BIRTHDAYS.get(env.BIRTHDAYS.idFromName("productio
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
-    if (path === "/health" && request.method === "GET") return json({ ok: true, service: "yandexbooks-hb", build: BUILD });
+    if (path === "/health" && request.method === "GET") {
+      const result = await coordinator(env).fetch(new Request("https://internal/admin/heartbeat", { headers: { Authorization: `Bearer ${env.TEST_ADMIN_TOKEN}` } }));
+      const state = await result.json(); return json({ ...state, service: "yandexbooks-hb", build: BUILD }, result.status);
+    }
     if (path === "/telegram" && request.method === "POST") {
       if (!same(request.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.WEBHOOK_SECRET)) return json({ error: "Unauthorized" }, 401);
       return coordinator(env).fetch(request);
@@ -17,6 +20,12 @@ export default {
     return coordinator(env).fetch(request);
   },
   async scheduled(_event, env, ctx) {
+    // A separate cron-path watchdog sees a stuck Durable Object/alarm.
+    if (new Date(_event.scheduledTime).getUTCMinutes() % 5 === 0) ctx.waitUntil((async () => {
+      const response = await coordinator(env).fetch(new Request("https://internal/admin/heartbeat", { headers: { Authorization: `Bearer ${env.TEST_ADMIN_TOKEN}` } }));
+      const state = await response.json();
+      if (state.enabled && !state.ok) await coordinator(env).fetch(new Request("https://internal/admin/watchdog", { method: "POST", headers: { Authorization: `Bearer ${env.TEST_ADMIN_TOKEN}` } }));
+    })());
     ctx.waitUntil(coordinator(env).fetch(new Request("https://internal/tick", { method: "POST", headers: { Authorization: `Bearer ${env.TEST_ADMIN_TOKEN}` } })).then(r => {
       if (!r.ok) throw new Error("SCHEDULER_WAKE_FAILED");
     }));

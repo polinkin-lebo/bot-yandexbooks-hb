@@ -4,9 +4,11 @@ import { withTelegram, safeError } from "./telegram.js";
 import { BUILD, json, same } from "./common.js";
 import { AnnualChats } from "./annual.js";
 import { UserLifecycle } from "./lifecycle.js";
+import { Operations } from "./operations.js";
+import { mondaySlot } from "./staff.js";
 
 export class BirthdayEngine {
-  constructor(ctx, env, connect = withTelegram) { this.ctx = ctx; this.env = env; this.connect = connect; this.running = false; this.bot = new BotAPI(env.BOT_TOKEN); this.annual = new AnnualChats(this); this.lifecycle = new UserLifecycle(this); }
+  constructor(ctx, env, connect = withTelegram) { this.ctx = ctx; this.env = env; this.connect = connect; this.running = false; this.bot = new BotAPI(env.BOT_TOKEN); this.annual = new AnnualChats(this); this.lifecycle = new UserLifecycle(this); this.ops = new Operations(this); }
   async wake(delay = 1000) {
     const at = Date.now() + delay, existing = await this.ctx.storage.getAlarm();
     if (existing === null || existing <= Date.now() || existing > at) await this.ctx.storage.setAlarm(at);
@@ -39,6 +41,35 @@ export class BirthdayEngine {
       }
       if (!same(request.headers.get("Authorization"), `Bearer ${this.env.TEST_ADMIN_TOKEN || ""}`) || !this.env.TEST_ADMIN_TOKEN) return json({ error: "Unauthorized" }, 401);
       if (path === "/admin/status" && request.method === "GET") return json(await this.status());
+      if (path === "/admin/features" && request.method === "POST") {
+        const config = await s.get("config"), body = await request.json();
+        if (!config || !/^[a-zA-Z0-9_-]+$/.test(body.staffBranch || "") || !config.members.some(m => m.login === body.ownerLogin) || !config.members.some(m => m.login === body.coordinatorLogin)) return json({ error: "INVALID_PEOPLE" }, 400);
+        const coordinator = config.members.find(m => m.login === body.coordinatorLogin);
+        const resolved = await this.connect(this.env, async telegram => { await telegram.owner(); return telegram.resolveUsername(coordinator.telegramUsername); });
+        await s.put("config", { ...config, featuresEnabled: true, skipOwnerBirthday: true, staffSyncEnabled: true, staffBranch: body.staffBranch, ownerLogin: body.ownerLogin, coordinatorLogin: body.coordinatorLogin, catchupSince: config.catchupSince || new Date().toISOString(), members: config.members.map(m => ({ ...m, ...(m.login === body.ownerLogin ? { telegramUserId: String(this.env.OWNER_TELEGRAM_ID) } : m.login === body.coordinatorLogin ? { telegramUserId: resolved.id } : {}), staffActive: m.staffActive !== false })) });
+        if (body.staffBaseline) await this.ops.applyRoster(body.staffBaseline, mondaySlot(), true);
+        await this.wake(); return json({ enabled: true, coordinatorResolved: true, staffAccessConfigured: Boolean(this.env.STAFF_MCP_TOKEN) });
+      }
+      if (path === "/admin/staff-sync" && request.method === "POST") {
+        await s.put("staff-sync", { ...await s.get("staff-sync"), slot: null, retryAt: 0 }); await this.ops.weekly(await s.get("config")); return json(await s.get("staff-sync"));
+      }
+      if (path === "/admin/menu-preview" && request.method === "POST") {
+        await this.ops.menu(this.env.OWNER_TELEGRAM_ID, "home");
+        await this.ops.menu(this.env.OWNER_TELEGRAM_ID, "upcoming");
+        await this.ops.menu(this.env.OWNER_TELEGRAM_ID, "invitations");
+        await this.ops.report(this.env.OWNER_TELEGRAM_ID);
+        return json({ sentToOwner: true });
+      }
+      if (path === "/admin/watchdog" && request.method === "POST") {
+        await this.alert("Бот не завершал проверку больше 10 минут. Проверяю восстановление; /status покажет последнее состояние.", "watchdog");
+        await this.wake(); return json({ warned: true });
+      }
+      if (path === "/admin/heartbeat" && request.method === "GET") {
+        const config = await s.get("config"), tick = await s.get("last-tick");
+        const ok = Boolean(config?.enabled && tick?.at && Date.now() - Date.parse(tick.at) < 10 * 60000);
+        return json({ ok, enabled: Boolean(config?.enabled), lastTickAt: tick?.at || null }, ok ? 200 : 503);
+      }
+
       if (path === "/admin/owner-notice-replay" && request.method === "POST") {
         const { replayId } = await request.json();
         if (!/^[a-z0-9-]{1,64}$/.test(replayId || "")) return json({ error: "INVALID_REPLAY" }, 400);
@@ -108,7 +139,7 @@ export class BirthdayEngine {
         try {
           await s.put(auditKey, { status: "clearing", deletedChatIds: expected });
           const cleared = {};
-          for (const prefix of ["event:", "group:", "delivery:", "subscriber:", "group-reminder:", "join-request:", "update:", "preview:", "alert:", "user-lifecycle:", "owner-notification:", "owner-notice-round:"]) {
+          for (const prefix of ["event:", "group:", "delivery:", "subscriber:", "group-reminder:", "join-request:", "update:", "preview:", "alert:", "user-lifecycle:", "owner-notification:", "owner-notice-round:", "restore-request:", "review-case:"]) {
             const keys = [...(await s.list({ prefix })).keys()];
             cleared[prefix] = keys.length;
             for (let i = 0; i < keys.length; i += 100) await s.delete(keys.slice(i, i + 100));
@@ -185,8 +216,8 @@ export class BirthdayEngine {
       }
       if (path === "/admin/backup" && request.method === "GET") {
         const data = {};
-        for (const prefix of ["event:", "delivery:", "subscriber:", "update:", "avatar-meta:", "group:", "group-reminder:", "join-request:", "portrait-meta:", "user-lifecycle:", "owner-notification:", "owner-notice-round:"]) data[prefix] = Object.fromEntries(await s.list({ prefix }));
-        return json({ at: new Date().toISOString(), bookmark: await s.getCurrentBookmark(), config: await s.get("config"), data });
+        for (const prefix of ["event:", "delivery:", "subscriber:", "update:", "avatar-meta:", "group:", "group-reminder:", "join-request:", "portrait-meta:", "user-lifecycle:", "owner-notification:", "owner-notice-round:", "restore-request:", "review-case:"]) data[prefix] = Object.fromEntries(await s.list({ prefix }));
+        return json({ at: new Date().toISOString(), bookmark: await s.getCurrentBookmark(), config: await s.get("config"), operations: { staffSync: await s.get("staff-sync") }, data });
       }
       if (path === "/admin/pause" && request.method === "POST") {
         if (this.running) return json({ error: "TICK_IN_PROGRESS_TRY_LATER" }, 409);
@@ -309,7 +340,9 @@ export class BirthdayEngine {
       const config = await this.ctx.storage.get("config");
       if (!config?.enabled) return;
       await this.processUpdates();
-      await this.tick(config);
+      await this.ops.weekly(await this.ctx.storage.get("config"));
+      await this.ops.restorePending(await this.ctx.storage.get("config"));
+      await this.tick(await this.ctx.storage.get("config"));
     } catch (e) {
       await this.ctx.storage.put("last-error", { at: new Date().toISOString(), ...safeError(e, this.env) });
       await this.alert("Проверка дней рождения временно не завершилась. Бот повторит проверку автоматически.", "scheduler");
@@ -350,7 +383,22 @@ export class BirthdayEngine {
     if (update.chat_join_request && (await s.get("config"))?.annualEnabled) { await this.annual.queueJoinRequest(update.chat_join_request); return; }
     if (query) {
       const id = query.from.id, message = query.message, action = query.data || "";
+      await this.ops.identity(query.from);
       if (message?.chat?.type !== "private" || message.chat.id !== id) return;
+      if (/^(review|retry|retryconfirm):/.test(action) && String(id) === String(this.env.OWNER_TELEGRAM_ID)) {
+        const [kind, caseId] = action.split(":");
+        await this.bot.call("answerCallbackQuery", { callback_query_id: query.id });
+        await this.ops.review(caseId, kind); return;
+      }
+      if (action.startsWith("menu:")) {
+        await this.bot.call("answerCallbackQuery", { callback_query_id: query.id });
+        const [, kind, page] = action.split(":"); await this.ops.menu(id, kind, Number(page) || 0); return;
+      }
+      if (/^(restore|check):/.test(action) && String(id) === String(this.env.OWNER_TELEGRAM_ID)) {
+        const [kind, login, chatId] = action.split(":");
+        await this.ops.restore(login, chatId, kind === "check");
+        await this.bot.call("answerCallbackQuery", { callback_query_id: query.id, text: kind === "check" ? "Проверю доступ к чату." : "Восстановление поставлено в очередь." }); return;
+      }
       if (action === "subscribe" || action === "unsubscribe") {
         await s.put(`subscriber:${id}`, { ...await s.get(`subscriber:${id}`), userId: id, active: action === "subscribe" });
         if (action === "subscribe" && String(id) === String(this.env.OWNER_TELEGRAM_ID)) await this.restartOwnerNotices(`callback-${query.id}`);
@@ -372,20 +420,27 @@ export class BirthdayEngine {
       return;
     }
     const message = update.message;
+    if (message?.chat?.type === "supergroup" && message.text?.split("@")[0] === "/birthday_owner") { await this.annual.registerOwnerGroup(message); return; }
     if (message?.chat?.type !== "private" || message.from?.is_bot) return;
     const id = message.chat.id, command = (message.text || "").split(/\s/)[0].split("@")[0];
     if (command === "/start") {
       await s.put(`subscriber:${id}`, { ...await s.get(`subscriber:${id}`), userId: id, active: true });
       if (String(id) === String(this.env.OWNER_TELEGRAM_ID)) await this.restartOwnerNotices(`telegram-${update.update_id ?? message.message_id ?? crypto.randomUUID()}`);
+      await this.ops.identity(message.from);
       await this.lifecycle.record(message.from, id, true, "start");
       const sticker = (await s.get("config"))?.subscriptionSticker;
       if (sticker) await this.bot.call("sendSticker", { chat_id: id, sticker });
       await this.bot.send(id, SUBSCRIBED_TEXT);
+      if ((await s.get("config"))?.featuresEnabled) await this.ops.menu(id);
     }
     else if (command === "/stop") {
       await s.put(`subscriber:${id}`, { ...await s.get(`subscriber:${id}`), userId: id, active: false });
       await this.lifecycle.record(message.from, id, false, "stop");
       await this.bot.send(id, "Напоминания отключены. Чтобы подписаться снова, нажми /start");
+    } else if (["/menu", "/upcoming", "/invitations"].includes(command)) {
+      await this.ops.menu(id, command === "/upcoming" ? "upcoming" : command === "/invitations" ? "invitations" : "home");
+    } else if (command === "/status" && String(id) === String(this.env.OWNER_TELEGRAM_ID) && (await s.get("config"))?.featuresEnabled) {
+      await this.ops.report(id);
     } else if (command === "/status") {
       await this.bot.send(id, (await s.get(`subscriber:${id}`))?.active ? "Ты подписан на напоминания." : "Ты пока не подписан. Нажми /start");
     } else await this.bot.send(id, "Чтобы подписаться на дни рождения команды, нажми /start");
