@@ -9,6 +9,15 @@ export function photoChangeMessageIds(updates, chatId) {
   ).map(m => m.id);
 }
 
+export function botSetupMessageIds(messages, chatId, botIds) {
+  const allowed = new Set(botIds.map(String));
+  return (messages || []).filter(m => m?.peerId instanceof Api.PeerChannel &&
+    m.peerId.channelId.toString() === String(chatId) &&
+    m.action instanceof Api.MessageActionChatAddUser && m.action.users.length > 0 &&
+    m.action.users.every(id => allowed.has(id.toString()))
+  ).map(m => m.id);
+}
+
 export async function withTelegram(env, run) {
   for (const key of ["TELEGRAM_SESSION", "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "OWNER_TELEGRAM_ID"]) {
     if (!env[key]) throw new Error("MISSING_TELEGRAM_CONFIGURATION");
@@ -79,6 +88,16 @@ export async function withTelegram(env, run) {
           const actual = (await client.invoke(new Api.channels.GetParticipant({ channel, participant: peer }))).participant;
           if (!actual.adminRights?.[bot.right]) throw new Error("BOT_RIGHTS_VERIFICATION_FAILED");
           result.push({ username: bot.username, id: bot.id, right: bot.right });
+        }
+        // Read after both invitations so cleanup is repeatable after a partial setup.
+        // Supergroup creation (message 1) is protected by Telegram and is retained.
+        const peer = new Api.InputPeerChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
+        const messages = await client.getMessages(peer, { limit: 100 });
+        const setupIds = botSetupMessageIds(messages, group.chatId, bots.map(bot => bot.id));
+        if (setupIds.length) {
+          await client.invoke(new Api.channels.DeleteMessages({ channel, id: setupIds }));
+          const remaining = await client.getMessages(peer, { ids: setupIds });
+          if (botSetupMessageIds(remaining, group.chatId, bots.map(bot => bot.id)).length) throw new Error("BOT_SETUP_CLEANUP_UNCONFIRMED");
         }
         return result;
       },

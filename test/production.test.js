@@ -4,7 +4,7 @@ import { BirthdayEngine } from "../src/engine.js";
 import { BotError } from "../src/bot-api.js";
 import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, START_DESCRIPTION, START_ENTITIES, START_KEYBOARD, SUBSCRIBED_TEXT } from "../src/domain.js";
 import { same } from "../src/common.js";
-import { photoChangeMessageIds } from "../src/telegram.js";
+import { photoChangeMessageIds, botSetupMessageIds } from "../src/telegram.js";
 import { Api } from "telegram";
 
 test("photo cleanup selects only photo-change service messages from the updated channel", () => {
@@ -13,6 +13,13 @@ test("photo cleanup selects only photo-change service messages from the updated 
   const updates = [photo(10, 100), photo(11, 200), { message: { id: 12, peerId: new Api.PeerChannel({ channelId: 100n }), message: "Собираем подарок" } }, { message: { id: 13, peerId: new Api.PeerChannel({ channelId: 100n }), action: new Api.MessageActionChatEditTitle({ title: "Новый заголовок" }) } }];
   assert.deepEqual(photoChangeMessageIds(updates, "100"), [10]);
   assert.deepEqual(photoChangeMessageIds(undefined, "100"), []);
+});
+test("setup cleanup deletes only invitations of the two known bots in the selected chat", () => {
+  const message = (id, channelId, action) => ({ id, peerId: new Api.PeerChannel({ channelId: BigInt(channelId) }), action });
+  const add = users => new Api.MessageActionChatAddUser({ users: users.map(BigInt) });
+  const messages = [message(1, 100, new Api.MessageActionChannelCreate({ title: "Чат" })), message(3, 100, add([11])), message(4, 100, add([22])), message(5, 100, add([33])), message(6, 100, add([11, 33])), message(7, 200, add([11])), message(8, 100, undefined), message(9, 100, add([11, 22]))];
+  assert.deepEqual(botSetupMessageIds(messages, "100", ["11", "22"]), [3, 4, 9]);
+  assert.deepEqual(botSetupMessageIds(undefined, "100", ["11"]), []);
 });
 
 const MEMBER = { login: "test-person", displayName: "Маша Примерова", birthday: "12-02" };
