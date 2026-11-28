@@ -64,7 +64,7 @@ export class Operations {
       }
     }
     const staff = await this.s.get("staff-sync"), heartbeat = status.lastTick?.at;
-    const lines = ["Состояние бота", `Работа: ${status.enabled ? "включена" : "приостановлена"}`, `Последняя проверка: ${heartbeat ? new Date(heartbeat).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" }) : "ещё не было"}`, `Чаты: ${groups.filter(g => g.botsReady && !g.unavailable).length} готовы / ${groups.length}`, `Требуют проверки: ${issues.length}`, `Стаф: ${staff?.lastSuccessAt ? new Date(staff.lastSuccessAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" }) : "доступ ещё не подключён"}`];
+    const lines = ["Состояние бота", `Работа: ${status.enabled ? "включена" : "приостановлена"}`, `Последняя проверка: ${heartbeat ? new Date(heartbeat).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" }) : "ещё не было"}`, `Чаты: ${groups.filter(g => g.botsReady && !g.unavailable).length} готовы / ${groups.length}`, `Требуют проверки: ${issues.length}`, `Контроль доставки: ${status.deliveryMonitor?.problems || 0} незавершённых действий`, `Стаф: ${staff?.lastSuccessAt ? new Date(staff.lastSuccessAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" }) : "доступ ещё не подключён"}`];
     if (!this.e.env.STAFF_MCP_TOKEN) lines.push("Автосверка Стафа: ожидает подключения доступа.");
     else lines.push("Автосверка Стафа: понедельник, 09:00 по Москве.");
     if (status.annual?.error) lines.push("Настройка одного из чатов не завершена — проверьте доступ Telegram.");
@@ -104,7 +104,7 @@ export class Operations {
     if (!Array.isArray(people) || !people.length || people.some(p => !p.login || p.official?.is_dismissed) || new Set(people.map(p => p.login)).size !== people.length) throw Error("STAFF_INVALID_SNAPSHOT");
     const config = await this.s.get("config"), oldMembers = new Map(config.members.map(m => [m.login, m])), present = new Set(people.map(p => p.login));
     // An unexpectedly large loss needs human review, never mass-unsubscribe on a broken query.
-    if (!bootstrap && people.length < config.members.filter(m => m.staffActive !== false).length * .7) throw Error("STAFF_SNAPSHOT_REQUIRES_REVIEW");
+    if (!bootstrap && config.members.filter(m => m.staffActive !== false && present.has(m.login)).length < config.members.filter(m => m.staffActive !== false).length * .7) throw Error("STAFF_SNAPSHOT_REQUIRES_REVIEW");
     const short = { Мария: "Маша", Александр: "Саша", Александра: "Саша", Дмитрий: "Дима", Евгений: "Женя", Евгения: "Женя", Дарья: "Даша", Анастасия: "Настя", Сергей: "Серёжа", Алексей: "Лёша", Виталий: "Виталик", Екатерина: "Катя", Анна: "Аня", Елизавета: "Лиза" };
     const members = people.map(p => {
       const old = oldMembers.get(p.login), first = p.name?.first?.ru || p.login, last = p.name?.last?.ru || "";
@@ -163,9 +163,16 @@ export class Operations {
       const group = await this.s.get(`group:${request.login}`);
       if (group?.unavailable && String(group.chatId) === request.chatId) {
         await this.s.put(`retired-group:${group.chatId}`, group);
+        await this.s.put(`restore-job:${group.login}`, { login: group.login, status: "pending", firstBirthday: group.firstBirthday || group.birthday, requestedAt: request.at });
         for (const [eventKey, event] of await this.s.list({ prefix: `event:${group.login}:` })) {
           await this.s.put(eventKey, { ...formatEvent(config.members.find(m => m.login === group.login), event.birthday), createStarted: false, avatarSet: false, restoredFromChatId: group.chatId });
           for (const [deliveryKey, delivery] of await this.s.list({ prefix: `delivery:${event.key}:` })) await this.s.put(deliveryKey, { ...delivery, ...(delivery.status === "member" ? { status: "retry", retryAt: 0 } : {}), presentationUnavailable: false, presentationRetryAt: null });
+        }
+        for (const [reminderKey, reminder] of await this.s.list({ prefix: `group-reminder:${group.login}:` })) {
+          if (!reminder.chatId || String(reminder.chatId) === String(group.chatId)) {
+            await this.s.put(`retired-${reminderKey}:${group.chatId}`, reminder);
+            await this.s.delete(reminderKey);
+          }
         }
         await this.s.delete(`group:${group.login}`);
       }

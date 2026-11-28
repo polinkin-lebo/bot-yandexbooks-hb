@@ -5,10 +5,12 @@ import { BUILD, json, same } from "./common.js";
 import { AnnualChats } from "./annual.js";
 import { UserLifecycle } from "./lifecycle.js";
 import { Operations, UPCOMING_BUTTONS } from "./operations.js";
+import { DeliveryMonitor } from "./monitor.js";
+import { BirthdayCalendar } from "./calendar.js";
 import { mondaySlot } from "./staff.js";
 
 export class BirthdayEngine {
-  constructor(ctx, env, connect = withTelegram) { this.ctx = ctx; this.env = env; this.connect = connect; this.running = false; this.bot = new BotAPI(env.BOT_TOKEN); this.annual = new AnnualChats(this); this.lifecycle = new UserLifecycle(this); this.ops = new Operations(this); }
+  constructor(ctx, env, connect = withTelegram) { this.ctx = ctx; this.env = env; this.connect = connect; this.running = false; this.bot = new BotAPI(env.BOT_TOKEN); this.annual = new AnnualChats(this); this.lifecycle = new UserLifecycle(this); this.ops = new Operations(this); this.calendar = new BirthdayCalendar(this); this.monitor = new DeliveryMonitor(this); }
   async wake(delay = 1000) {
     const at = Date.now() + delay, existing = await this.ctx.storage.getAlarm();
     if (existing === null || existing <= Date.now() || existing > at) await this.ctx.storage.setAlarm(at);
@@ -65,8 +67,9 @@ export class BirthdayEngine {
       if (path === "/admin/heartbeat" && request.method === "GET") {
         const config = await s.get("config"), tick = await s.get("last-tick");
         const waitingForStart = Boolean(config?.awaitingFirstSubscription);
-        const ok = Boolean(config?.enabled && (waitingForStart || tick?.at && Date.now() - Date.parse(tick.at) < 10 * 60000));
-        return json({ ok, enabled: Boolean(config?.enabled), waitingForStart, lastTickAt: tick?.at || null }, ok ? 200 : 503);
+        const monitoring = await this.monitor.check(config);
+        const ok = Boolean(config?.enabled && !monitoring.problems && (waitingForStart || tick?.at && Date.now() - Date.parse(tick.at) < 10 * 60000));
+        return json({ ok, enabled: Boolean(config?.enabled), waitingForStart, deliveryProblems: monitoring.problems, lastTickAt: tick?.at || null }, ok ? 200 : 503);
       }
 
       if (path === "/admin/owner-notice-replay" && request.method === "POST") {
@@ -138,12 +141,12 @@ export class BirthdayEngine {
         try {
           await s.put(auditKey, { status: "clearing", deletedChatIds: expected });
           const cleared = {};
-          for (const prefix of ["event:", "group:", "delivery:", "subscriber:", "group-reminder:", "join-request:", "update:", "preview:", "alert:", "user-lifecycle:", "owner-notification:", "owner-notice-round:", "restore-request:", "review-case:"]) {
+          for (const prefix of ["event:", "group:", "delivery:", "subscriber:", "group-reminder:", "join-request:", "update:", "preview:", "alert:", "user-lifecycle:", "owner-notification:", "owner-notice-round:", "restore-request:", "restore-job:", "calendar-missed:", "retired-group-reminder:", "review-case:"]) {
             const keys = [...(await s.list({ prefix })).keys()];
             cleared[prefix] = keys.length;
             for (let i = 0; i < keys.length; i += 100) await s.delete(keys.slice(i, i + 100));
           }
-          await s.delete(["work-stage", "last-error", "annual-error", "last-tick", "avatar-sync-error", "presentation-error"]);
+          await s.delete(["work-stage", "last-error", "annual-error", "last-tick", "avatar-sync-error", "presentation-error", "calendar-last-date", "monitor-state"]);
           await s.put("config", { ...config, enabled: false, awaitingFirstSubscription: true, scenarioResetAt: new Date().toISOString() });
           await s.deleteAlarm();
           const receipt = { status: "complete", deletedChatIds: expected, cleared, at: new Date().toISOString() };
@@ -215,8 +218,8 @@ export class BirthdayEngine {
       }
       if (path === "/admin/backup" && request.method === "GET") {
         const data = {};
-        for (const prefix of ["event:", "delivery:", "subscriber:", "update:", "avatar-meta:", "group:", "group-reminder:", "join-request:", "portrait-meta:", "user-lifecycle:", "owner-notification:", "owner-notice-round:", "restore-request:", "review-case:"]) data[prefix] = Object.fromEntries(await s.list({ prefix }));
-        return json({ at: new Date().toISOString(), bookmark: await s.getCurrentBookmark(), config: await s.get("config"), operations: { staffSync: await s.get("staff-sync") }, data });
+        for (const prefix of ["event:", "delivery:", "subscriber:", "update:", "avatar-meta:", "group:", "group-reminder:", "join-request:", "portrait-meta:", "user-lifecycle:", "owner-notification:", "owner-notice-round:", "restore-request:", "restore-job:", "calendar-missed:", "retired-group-reminder:", "review-case:"]) data[prefix] = Object.fromEntries(await s.list({ prefix }));
+        return json({ at: new Date().toISOString(), bookmark: await s.getCurrentBookmark(), config: await s.get("config"), operations: { staffSync: await s.get("staff-sync"), deliveryMonitor: await s.get("monitor-state"), calendarLastDate: await s.get("calendar-last-date") }, data });
       }
       if (path === "/admin/pause" && request.method === "POST") {
         if (this.running) return json({ error: "TICK_IN_PROGRESS_TRY_LATER" }, 409);
@@ -325,6 +328,7 @@ export class BirthdayEngine {
     const permanent = [...(await s.list({ prefix: "group:" })).values()].filter(g => members.has(g.login));
     return { build: BUILD, presentation: { enabled: Boolean(config?.presentationEnabled), handles: (config?.members || []).filter(m => m.telegramUsername).length, pendingTitles, pendingMessages }, running: this.running, workStage: await s.get("work-stage"), lastRestart: await s.get("last-restart"), enabled: Boolean(config?.enabled), importedAt: config?.importedAt, activatedAt: config?.activatedAt,
       members: config?.members.length || 0, subscriptionBalloon: Boolean(config?.subscriptionSticker), avatars: [...assets.keys()].filter(key => members.has(key.slice("avatar-meta:".length))).length, avatarSync: { enabled: Boolean(config?.avatarSyncEnabled), pending: pendingAvatars, error: await s.get("avatar-sync-error") }, activeSubscribers: [...subscribers.values()].filter(x => x.active).length,
+      deliveryMonitor: await s.get("monitor-state"),
       annual: { enabled: Boolean(config?.annualEnabled), reminderHour: config?.reminderHour, groups: permanent.length, ready: permanent.filter(g => g.botsReady).length, error: await s.get("annual-error"), reminderParts: [...(await s.list({ prefix: "group-reminder:" })).values()].map(r => r.status) },
       events: [...events.values()].map(({ accessHash, inviteUrl, text, ...rest }) => rest), deliveries: counts,
       queuedUpdates: [...updates.values()].filter(x => x.status === "queued").length,
@@ -348,6 +352,7 @@ export class BirthdayEngine {
       await this.ctx.storage.put("last-error", { at: new Date().toISOString(), ...safeError(e, this.env) });
       await this.alert("Проверка дней рождения временно не завершилась. Бот повторит проверку автоматически.", "scheduler");
     } finally {
+      try { await this.monitor.check(await this.ctx.storage.get("config")); } catch (error) { await this.ctx.storage.put("monitor-error", { at: new Date().toISOString(), ...safeError(error, this.env) }); }
       this.running = false;
       // Self-healing heartbeat, independent of the HTTP client and local Mac.
       if ((await this.ctx.storage.get("config"))?.enabled) await this.wake(60000);
@@ -436,7 +441,7 @@ export class BirthdayEngine {
     else if (command === "/stop") {
       await s.put(`subscriber:${id}`, { ...await s.get(`subscriber:${id}`), userId: id, active: false });
       await this.lifecycle.record(message.from, id, false, "stop");
-      await this.bot.send(id, "Напоминания отключены. Чтобы подписаться снова, нажми /start");
+      await this.bot.send(id, "Личные напоминания отключены. Уже присланные ссылки на чаты продолжат работать. Чтобы подписаться снова, нажми /start");
     } else if (["/menu", "/upcoming", "/invitations"].includes(command)) {
       await this.ops.menu(id, command === "/upcoming" ? "upcoming" : command === "/invitations" ? "invitations" : "home");
     } else if (command === "/status" && String(id) === String(this.env.OWNER_TELEGRAM_ID) && (await s.get("config"))?.featuresEnabled) {
@@ -564,8 +569,14 @@ export class BirthdayEngine {
   }
   async ensureGroup(event) {
     const s = this.ctx.storage, marker = `birthday-event:${event.key}`;
-    const avatar = await s.get(`avatar:${event.login}`);
-    if (!avatar) throw new Error("MISSING_AVATAR");
+    let avatar = await s.get(`avatar:${event.login}`), avatarRevision = (await s.get(`avatar-meta:${event.login}`))?.revision;
+    const avatarFallback = !avatar;
+    if (!avatar) {
+      const response = this.env.PORTRAITS && await this.env.PORTRAITS.fetch("https://portraits.internal/default-avatar.png");
+      if (!response?.ok) throw new Error("MISSING_DEFAULT_AVATAR");
+      avatar = await response.arrayBuffer();
+      avatarRevision = `default:${[...new Uint8Array(await crypto.subtle.digest("SHA-256", avatar))].map(b => b.toString(16).padStart(2,"0")).join("")}`;
+    }
     await s.put("work-stage", { stage: "connect", event: event.key, at: new Date().toISOString() });
     return this.connect(this.env, async telegram => {
       await telegram.owner();
@@ -592,7 +603,7 @@ export class BirthdayEngine {
         const photo = await telegram.photo(event, avatar, event.login, async (part, parts) => {
           await s.put("work-stage", { stage: "avatar-upload", event: event.key, part, parts, at: new Date().toISOString() });
         });
-        event = { ...event, avatarSet: true, avatarRevision: (await s.get(`avatar-meta:${event.login}`))?.revision, avatarPhotoId: photo?.photoId };
+        event = { ...event, avatarSet: true, avatarRevision, avatarFallback, avatarPhotoId: photo?.photoId };
         await s.put(`event:${event.key}`, event);
       }
       if (!event.inviteUrl) {
@@ -634,7 +645,8 @@ export class BirthdayEngine {
   }
   async sendPortrait(chatId, login) {
     if (!this.env.PORTRAITS) throw new Error("MISSING_STAFF_PORTRAIT");
-    const asset = await this.env.PORTRAITS.fetch(`https://portraits.internal/${encodeURIComponent(login)}.webp`);
+    let asset = await this.env.PORTRAITS.fetch(`https://portraits.internal/${encodeURIComponent(login)}.webp`);
+    if (asset.status === 404) asset = await this.env.PORTRAITS.fetch("https://portraits.internal/default-portrait.webp");
     if (!asset.ok || !asset.headers.get("Content-Type")?.includes("image/webp")) throw new Error("MISSING_STAFF_PORTRAIT");
     const bytes = await asset.arrayBuffer();
     const revision = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(b => b.toString(16).padStart(2, "0")).join("");

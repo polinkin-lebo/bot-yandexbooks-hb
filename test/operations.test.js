@@ -105,3 +105,16 @@ test("Staff access failure preserves the last successful snapshot and records re
   assert.equal(f.data.get("staff-sync").lastSuccessAt, "2026-11-23T06:00:00Z");
   assert.equal(f.data.get("config").members.every(m => m.staffActive), true);
 });
+test("same-sized wrong Staff branch cannot silently disable the whole team",async()=>{
+ const f=fixture(); await assert.rejects(f.ops.applyRoster([1,2,3,4].map(n=>({login:`other${n}`})),"2026-11-30"),/REQUIRES_REVIEW/);
+ assert.equal(f.data.get("config").members.every(m=>m.staffActive),true);
+});
+test("replacement clears old chat reminder claims but preserves them in the archive",async()=>{
+ const f=fixture(); f.data.set("group:masha",{login:"masha",chatId:"100",unavailable:true,birthday:"2026-12-02"});
+ f.data.set("restore-request:masha",{login:"masha",chatId:"100",at:"2026-11-28"});
+ f.data.set("group-reminder:masha:2026:10:text",{chatId:"100",status:"sent"});
+ await f.ops.restorePending(f.data.get("config"));
+ assert.equal(f.data.has("group-reminder:masha:2026:10:text"),false);
+ assert.equal(f.data.get("restore-job:masha").status,"pending");
+ assert.equal(f.data.get("retired-group-reminder:masha:2026:10:text:100").status,"sent");
+});

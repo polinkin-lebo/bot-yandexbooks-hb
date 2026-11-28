@@ -305,3 +305,48 @@ test("a failed personal cleanup never blocks group reminders or private invitati
   assert.equal(f.data.get("group-reminder:masha:2026:10:text").status, "sent");
   assert.equal(f.calls.filter(c => c.userId === 1 && c.method === "sendMessage").length, 1);
 });
+
+test("stopping private reminders preserves admission through an already sent link", async () => {
+  const f = fixture(); f.data.get("subscriber:1").active = false;
+  f.data.set("join-request:-100100:1", { chatId: -100100, userId: 1, status: "pending" });
+  await f.engine.annual.processJoinRequests();
+  assert.equal(f.data.get("join-request:-100100:1").status, "joined");
+  await f.tick("2026-11-28");
+  assert.equal(f.calls.some(c => c.method === "sendMessage" && c.userId === 1), false);
+  assert.equal(f.data.get("group:masha").chatId, "100");
+});
+test("a fully missed birthday with no event is created and gets a late announcement", async () => {
+  const f = fixture({ group: false }); portraits(f); f.config.featuresEnabled = true;
+  f.engine.ops.checkGroups = async () => {};
+  await f.tick("2026-12-03"); await f.tick("2026-12-03");
+  assert.equal(f.creations.length, 1);
+  assert.equal(f.data.get("group-reminder:masha:2026:0:text").status, "sent");
+  assert.match(f.calls.find(c => c.userId === -100100 && c.method === "sendMessage").text, /Маша праздновала день рождения вчера/);
+  assert.equal(f.calls.some(c => c.userId === 1 && c.method === "sendMessage"), false);
+});
+test("missing employee avatar uses the default and does not block group creation", async () => {
+  const f = fixture({ group: false }); portraits(f); f.data.delete("avatar:masha");
+  await f.tick("2026-11-28");
+  assert.equal(f.creations.length, 1);
+  assert.equal(f.data.get("event:masha:2026").avatarFallback, true);
+  assert.match(f.data.get("event:masha:2026").avatarRevision, /^default:/);
+});
+test("missing portrait falls back to the standard image", async () => {
+  const f = fixture(); portraits(f); const paths = [];
+  f.engine.env.PORTRAITS.fetch = async url => { paths.push(url); return url.endsWith('/masha.webp') ? new Response(null,{status:404}) : new Response(new Uint8Array([1,2,3]), {headers:{"Content-Type":"image/webp"}}); };
+  await f.engine.sendPortrait(1,"masha");
+  assert.equal(paths.length,2); assert.match(paths[1],/default-portrait.webp$/);
+});
+test("a repair outside the birthday window creates a replacement and updates old invitations without birthday spam", async () => {
+  const f = fixture({ group: false }); portraits(f); f.config.featuresEnabled = true;
+  f.engine.ops.checkGroups = async () => {};
+  f.data.set("restore-job:masha", { login: "masha", status: "pending", firstBirthday: "2025-12-02" });
+  f.data.set("event:masha:2025", { ...formatEvent(MEMBER,"2025-12-02"), restoredFromChatId:"old" });
+  await f.tick("2026-06-01"); await f.tick("2026-06-01");
+  assert.equal(f.creations.length, 1);
+  assert.equal(f.data.get("restore-job:masha").status,"complete");
+  assert.equal(f.data.get("event:masha:2025").inviteUrl,"https://t.me/+requests");
+  assert.equal(f.data.get("group:masha").firstBirthday,"2025-12-02");
+  assert.equal([...f.data.keys()].some(k => k.startsWith("group-reminder:")),false);
+  assert.equal([...f.data.keys()].some(k => k.startsWith("delivery:")),false);
+});

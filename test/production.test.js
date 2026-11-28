@@ -482,3 +482,16 @@ test("creation cleanup affects only the owner's history and refuses a boundary c
   await assert.rejects(hideCreationForOwner(client, group), /UNSAFE_CREATION_HISTORY_BOUNDARY/);
   assert.equal(calls.length, 1);
 });
+test("a fresh heartbeat is unhealthy when delivery remains stuck", async t => {
+  const now=Date.parse("2026-11-28T10:00:00Z");
+  t.mock.timers.enable({apis:["Date"],now});
+  const f=fixture([]); f.data.get("config").featuresEnabled=true;
+  f.data.set("last-tick",{at:new Date().toISOString()});
+  f.data.set("delivery:stuck",{status:"sending",at:new Date(now).toISOString()});
+  const request=()=>new Request("https://internal/admin/heartbeat",{headers:{Authorization:`Bearer ${f.env.TEST_ADMIN_TOKEN}`}});
+  assert.equal((await f.engine.fetch(request())).status,200);
+  t.mock.timers.tick(16*60000);
+  f.data.set("last-tick",{at:new Date().toISOString()});
+  const response=await f.engine.fetch(request());
+  assert.equal(response.status,503); assert.equal((await response.json()).deliveryProblems,1);
+});

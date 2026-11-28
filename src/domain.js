@@ -24,22 +24,22 @@ export function formatEvent(member, birthday) {
 export function moscowDate(now = new Date()) {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
 }
-export function dueEvents(members, today) {
-  const start = new Date(`${today}T00:00:00Z`);
-  if (!Number.isFinite(start.getTime())) throw new Error("INVALID_DATE");
-  const end = new Date(start.getTime() + 10 * 86400000);
+export function addDays(date, days) { return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400000).toISOString().slice(0,10); }
+export function eventsBetween(members, from, to) {
+  if (to < from) return [];
+  const start = new Date(`${from}T00:00:00Z`), end = new Date(`${to}T00:00:00Z`);
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) throw Error("INVALID_DATE");
   const result = [];
   for (const member of members) {
     if (!member.birthday || member.staffActive === false) continue;
     const [month, day] = member.birthday.split("-").map(Number);
     for (let year = start.getUTCFullYear(); year <= end.getUTCFullYear(); year++) {
-      const max = new Date(Date.UTC(year, month, 0)).getUTCDate();
-      const observed = Math.min(day, max);
+      const observed = Math.min(day, new Date(Date.UTC(year, month, 0)).getUTCDate());
       const date = new Date(Date.UTC(year, month - 1, observed));
-      if (date < start || date > end) continue;
-      result.push(formatEvent(member, date.toISOString().slice(0, 10)));
+      if (date >= start && date <= end) result.push(formatEvent(member, date.toISOString().slice(0,10)));
     }
   }
-  return result.sort((a, b) => a.birthday.localeCompare(b.birthday) || a.login.localeCompare(b.login));
+  return result.sort((a,b) => a.birthday.localeCompare(b.birthday) || a.login.localeCompare(b.login));
 }
+export function dueEvents(members, today) { return eventsBetween(members, today, addDays(today, 10)); }
 export const reminderKeyboard = event => [[{ text: "Добавиться", url: event.inviteUrl }]];
