@@ -23,6 +23,27 @@ test("group participants get neither portrait nor private invitation", async () 
   const f = fixture(); portraits(f); await f.tick("2026-11-23");
   assert.equal(f.calls.some(c => c.userId === 1), false);
 });
+test("a late subscription receives one invitation within ten days even after the exact ten-day date", async () => {
+  const f = fixture({ memberStatus: "left" }); portraits(f);
+  await f.tick("2026-11-28"); await f.tick("2026-11-28");
+  assert.equal(f.calls.filter(c => c.method === "portrait").length, 1);
+  assert.equal(f.calls.filter(c => c.method === "sendMessage" && c.userId === 1).length, 1);
+  assert.equal(f.data.get("delivery:masha:2026:1").status, "sent");
+});
+test("automatically added creator gets the missing first notice but existing colleagues do not", async () => {
+  const f = fixture(); portraits(f);
+  f.data.get("group:masha").createStarted = true;
+  f.data.set("delivery:masha:2026:1", { eventKey: "masha:2026", userId: 1, status: "member" });
+  f.data.set("subscriber:2", { userId: 2, active: true }); f.statuses.set(2, "member");
+  await f.tick("2026-11-28"); await f.tick("2026-11-28");
+  assert.equal(f.calls.filter(c => c.method === "portrait" && c.userId === 1).length, 1);
+  assert.equal(f.calls.filter(c => c.method === "sendMessage" && c.userId === 1).length, 1);
+  assert.equal(f.calls.some(c => c.userId === 2), false);
+  assert.equal(f.data.get("delivery:masha:2026:2").status, "member");
+  await f.tick("2027-11-28");
+  assert.equal(f.data.get("delivery:masha:2027:1").status, "member");
+  assert.equal(f.calls.filter(c => c.method === "sendMessage" && c.userId === 1).length, 1);
+});
 test("rate-limited invitation retries the text without duplicating its portrait", async () => {
   const f = fixture({ memberStatus: "left" }); portraits(f);
   const send = f.engine.bot.send; let attempts = 0;
