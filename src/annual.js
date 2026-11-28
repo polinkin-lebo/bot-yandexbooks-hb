@@ -126,13 +126,13 @@ export class AnnualChats {
     let attempted = 0;
     for (const sub of subscribers) {
       const key = `delivery:${event.key}:${sub.userId}`, old = await this.s.get(key);
-      // The creator is added automatically; that must not suppress their first
-      // notice for a newly created chat. In later years normal membership wins.
-      const initialOwnerNotice = group.createStarted === true && group.key === event.key && String(sub.userId) === String(this.e.env.OWNER_TELEGRAM_ID);
-      if (old && !(initialOwnerNotice && old.status === "member") && !(old.status === "retry" && old.retryAt <= Date.now())) continue;
+      // The owner always receives one notice per birthday year, even in an
+      // existing group. A historic membership skip can be delivered once.
+      const ownerNotice = String(sub.userId) === String(this.e.env.OWNER_TELEGRAM_ID);
+      if (old && !(ownerNotice && old.status === "member") && !(old.status === "retry" && old.retryAt <= Date.now())) continue;
       if (attempted++ >= 20) { await this.e.wake(); break; }
       if (!(await this.s.get(`subscriber:${sub.userId}`))?.active) continue;
-      if (!initialOwnerNotice) try {
+      if (!ownerNotice) try {
         const member = await this.e.bot.call("getChatMember", { chat_id: botChatId(group), user_id: sub.userId });
         if (isParticipant(member)) { await this.s.put(key, { eventKey: event.key, userId: sub.userId, status: "member", checkedAt: new Date().toISOString() }); continue; }
       } catch (error) {

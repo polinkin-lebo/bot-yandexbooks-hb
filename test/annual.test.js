@@ -30,9 +30,9 @@ test("a late subscription receives one invitation within ten days even after the
   assert.equal(f.calls.filter(c => c.method === "sendMessage" && c.userId === 1).length, 1);
   assert.equal(f.data.get("delivery:masha:2026:1").status, "sent");
 });
-test("automatically added creator gets the missing first notice but existing colleagues do not", async () => {
+test("owner receives one notice every year in an existing chat while member colleagues do not", async () => {
   const f = fixture(); portraits(f);
-  f.data.get("group:masha").createStarted = true;
+  f.engine.env.OWNER_TELEGRAM_ID = "1";
   f.data.set("delivery:masha:2026:1", { eventKey: "masha:2026", userId: 1, status: "member" });
   f.data.set("subscriber:2", { userId: 2, active: true }); f.statuses.set(2, "member");
   await f.tick("2026-11-28"); await f.tick("2026-11-28");
@@ -41,8 +41,10 @@ test("automatically added creator gets the missing first notice but existing col
   assert.equal(f.calls.some(c => c.userId === 2), false);
   assert.equal(f.data.get("delivery:masha:2026:2").status, "member");
   await f.tick("2027-11-28");
-  assert.equal(f.data.get("delivery:masha:2027:1").status, "member");
-  assert.equal(f.calls.filter(c => c.method === "sendMessage" && c.userId === 1).length, 1);
+  await f.tick("2027-11-28");
+  assert.equal(f.data.get("delivery:masha:2027:1").status, "sent");
+  assert.equal(f.calls.filter(c => c.method === "sendMessage" && c.userId === 1).length, 2);
+  assert.equal(f.calls.some(c => c.method === "getChatMember" && c.params.user_id === 1), false);
 });
 test("rate-limited invitation retries the text without duplicating its portrait", async () => {
   const f = fixture({ memberStatus: "left" }); portraits(f);
@@ -70,7 +72,7 @@ function fixture({ group = true, memberStatus = "member" } = {}) {
     async list({ prefix }) { return new Map([...data].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key, structuredClone(value)])); },
     async getAlarm() { return null; }, async setAlarm() {}, async delete() {},
   };
-  const env = { OWNER_TELEGRAM_ID: "1", BOT_TOKEN: "test", TEST_ADMIN_TOKEN: "a".repeat(48) };
+  const env = { OWNER_TELEGRAM_ID: "99", BOT_TOKEN: "test", TEST_ADMIN_TOKEN: "a".repeat(48) };
   const telegram = {
     async owner() {}, async create(title) { creations.push(title); return { chatId: "100", accessHash: "200" }; },
     async photo() { return { photoId: "500" }; }, async invite() { return "https://t.me/+legacy"; }, async clearAbout() {},
@@ -83,6 +85,7 @@ function fixture({ group = true, memberStatus = "member" } = {}) {
     async call(method, params) {
       calls.push({ method, params });
       if (method === "getChatMember") return { status: statuses.get(params.user_id) || "left" };
+      if (method === "sendSticker") return { message_id: calls.length, sticker: { file_id: params.sticker } };
       if (method === "createChatInviteLink") return { invite_link: "https://t.me/+requests" };
       if (method === "approveChatJoinRequest") statuses.set(params.user_id, "member");
       return { message_id: calls.length };
