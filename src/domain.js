@@ -37,4 +37,4 @@ export function dueEvents(members, today) {
   }
   return result.sort((a, b) => a.birthday.localeCompare(b.birthday) || a.login.localeCompare(b.login));
 }
-export const reminderKeyboard = event => [[{ text: "Добавиться", url: event.inviteUrl }, { text: "В другой раз", callback_data: `skip:${event.key}` }]];
+export const reminderKeyboard = event => [[{ text: "Добавиться", url: event.inviteUrl }]];

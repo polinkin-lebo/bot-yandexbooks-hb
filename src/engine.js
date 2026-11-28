@@ -39,6 +39,34 @@ export class BirthdayEngine {
       }
       if (!same(request.headers.get("Authorization"), `Bearer ${this.env.TEST_ADMIN_TOKEN || ""}`) || !this.env.TEST_ADMIN_TOKEN) return json({ error: "Unauthorized" }, 401);
       if (path === "/admin/status" && request.method === "GET") return json(await this.status());
+      if (path === "/admin/recreate-deleted-groups" && request.method === "POST") {
+        const { resetId, groups } = await request.json();
+        if (!/^[a-z0-9-]{1,64}$/.test(resetId || "") || !Array.isArray(groups) || !groups.length || groups.some(g => !/^[a-z0-9-]+$/.test(g.login || "") || !/^\d+$/.test(g.chatId || "")) || new Set(groups.map(g => g.login)).size !== groups.length) return json({ error: "INVALID_RESTORE" }, 400);
+        const auditKey = `chat-restore:${resetId}`, audit = await s.get(auditKey);
+        if (audit?.status === "complete") return json({ ...audit, alreadyRestored: true });
+        const config = await s.get("config");
+        if (!config || config.enabled || this.running) return json({ error: "PAUSE_BEFORE_RESTORE" }, 409);
+        for (const row of groups) {
+          const current = await s.get(`group:${row.login}`);
+          if (!config.members.some(m => m.login === row.login) || current?.chatId !== row.chatId) return json({ error: "RESTORE_CHAT_MISMATCH" }, 400);
+        }
+        this.running = true;
+        try {
+          for (const row of groups) {
+            await s.put(`retired-group:${row.chatId}`, await s.get(`group:${row.login}`));
+            for (const [key, event] of await s.list({ prefix: "event:" })) {
+              if (event.login !== row.login || event.chatId !== row.chatId) continue;
+              const member = config.members.find(m => m.login === row.login);
+              await s.put(key, { ...formatEvent(member, event.birthday), createStarted: false, avatarSet: false, restoredFromChatId: row.chatId });
+              for (const [deliveryKey, delivery] of await s.list({ prefix: `delivery:${event.key}:` })) await s.put(deliveryKey, { ...delivery, skipped: false, presentationUnavailable: false, presentationRetryAt: null });
+            }
+            await s.delete(`group:${row.login}`);
+          }
+          const receipt = { status: "complete", groups, at: new Date().toISOString() };
+          await s.put(auditKey, receipt);
+          return json(receipt);
+        } finally { this.running = false; }
+      }
       if (path === "/admin/reset-owner-test" && request.method === "POST") {
         const { resetId } = await request.json(), owner = String(this.env.OWNER_TELEGRAM_ID);
         if (!/^[a-z0-9-]{1,64}$/.test(resetId || "")) return json({ error: "INVALID_RESET" }, 400);
@@ -252,7 +280,10 @@ export class BirthdayEngine {
     for (const d of deliveries.values()) counts[d.status] = (counts[d.status] || 0) + 1;
     const members = new Map((config?.members || []).map(m => [m.login, m]));
     const pendingTitles = [...events.values()].filter(e => e.chatId && members.has(e.login) && e.title !== formatEvent(members.get(e.login), e.birthday).title).length;
-    const pendingMessages = [...deliveries.values()].filter(d => d.status === "sent" && d.messageId && !d.presentationUnavailable && events.get(`event:${d.eventKey}`)?.text !== d.presentationText).length;
+    const pendingMessages = [...deliveries.values()].filter(d => {
+      const event = events.get(`event:${d.eventKey}`);
+      return d.status === "sent" && d.messageId && !d.presentationUnavailable && event && (event.text !== d.presentationText || JSON.stringify(d.keyboard) !== JSON.stringify(reminderKeyboard(event)) || d.skipped);
+    }).length;
     const pendingAvatars = [...events.values()].filter(e => e.chatId && members.has(e.login) && assets.get(`avatar-meta:${e.login}`)?.revision && e.avatarRevision !== assets.get(`avatar-meta:${e.login}`).revision).length;
     const permanent = [...(await s.list({ prefix: "group:" })).values()].filter(g => members.has(g.login));
     return { build: BUILD, presentation: { enabled: Boolean(config?.presentationEnabled), handles: (config?.members || []).filter(m => m.telegramUsername).length, pendingTitles, pendingMessages }, running: this.running, workStage: await s.get("work-stage"), lastRestart: await s.get("last-restart"), enabled: Boolean(config?.enabled), importedAt: config?.importedAt, activatedAt: config?.activatedAt,
@@ -322,10 +353,13 @@ export class BirthdayEngine {
         if (sticker) await this.bot.call("sendSticker", { chat_id: id, sticker });
         await this.bot.send(id, action === "subscribe" ? SUBSCRIBED_TEXT : "Хорошо, не буду присылать напоминания. Если передумаешь, нажми /start");
       } else if (action.startsWith("skip:")) {
-        const key = `delivery:${action.slice(5)}:${id}`, old = await s.get(key);
-        if (old) await s.put(key, { ...old, skipped: true, keyboard: [] });
-        await this.bot.call("answerCallbackQuery", { callback_query_id: query.id, text: "Хорошо, в другой раз." });
-        await this.bot.call("editMessageReplyMarkup", { chat_id: id, message_id: message.message_id, reply_markup: { inline_keyboard: [] } });
+        const key = `delivery:${action.slice(5)}:${id}`, old = await s.get(key), event = await s.get(`event:${action.slice(5)}`);
+        await this.bot.call("answerCallbackQuery", { callback_query_id: query.id, text: "Добавиться можно в любой момент." });
+        if (event?.inviteUrl) {
+          const keyboard = reminderKeyboard(event);
+          if (old) await s.put(key, { ...old, skipped: false, keyboard });
+          await this.bot.call("editMessageReplyMarkup", { chat_id: id, message_id: message.message_id, reply_markup: { inline_keyboard: keyboard } });
+        }
       }
       return;
     }
@@ -398,14 +432,16 @@ export class BirthdayEngine {
     let edits = 0;
     for (const [key, delivery] of await s.list({ prefix: "delivery:" })) {
       const event = events.get(`event:${delivery.eventKey}`);
-      if (delivery.status !== "sent" || !delivery.messageId || !event || delivery.presentationUnavailable || delivery.presentationText === event.text || (delivery.presentationRetryAt || 0) > Date.now()) continue;
+      if (delivery.status !== "sent" || !delivery.messageId || !event?.inviteUrl || delivery.presentationUnavailable || (delivery.presentationRetryAt || 0) > Date.now()) continue;
+      const keyboard = reminderKeyboard(event);
+      if (delivery.presentationText === event.text && JSON.stringify(delivery.keyboard) === JSON.stringify(keyboard) && !delivery.skipped) continue;
+      if (config.annualEnabled && !(await s.get(`group:${event.login}`))?.botsReady) continue;
       if (edits++ >= 20) break;
-      const keyboard = delivery.keyboard ?? (delivery.skipped ? [] : reminderKeyboard(event));
       try {
         await this.bot.call("editMessageText", { chat_id: delivery.userId, message_id: delivery.messageId, text: event.text, reply_markup: { inline_keyboard: keyboard } });
-        await s.put(key, { ...delivery, presentationText: event.text, keyboard, presentationRetryAt: null });
+        await s.put(key, { ...delivery, presentationText: event.text, keyboard, skipped: false, presentationRetryAt: null });
       } catch (e) {
-        if (e.code === 400 && /message is not modified/i.test(e.description || "")) await s.put(key, { ...delivery, presentationText: event.text, keyboard });
+        if (e.code === 400 && /message is not modified/i.test(e.description || "")) await s.put(key, { ...delivery, presentationText: event.text, keyboard, skipped: false });
         else await s.put(key, { ...delivery, presentationUnavailable: e.code === 400 || e.code === 403, presentationRetryAt: Date.now() + (e.retryAfter || 60) * 1000, presentationError: safeError(e, this.env) });
         if (e.code === 429) break;
       }

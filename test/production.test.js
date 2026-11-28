@@ -89,6 +89,17 @@ test("first-time owner test clears only the owner's state and preserves permanen
   assert.equal(f.data.has("group:test-person"), true); assert.equal(f.data.get("subscriber:2").active, true); assert.equal(f.data.has("delivery:test:2"), true); assert.equal(f.data.has("avatar:test-person"), true);
   f.data.set("subscriber:1", { active: true }); await f.engine.fetch(request()); assert.equal(f.data.get("subscriber:1").active, true);
 });
+test("restoring a confirmed-deleted group keeps sent invitations for link replacement without resending", async () => {
+  const f = fixture(); const event = { ...formatEvent(MEMBER, "2026-12-02"), chatId: "100", accessHash: "200", inviteUrl: "https://t.me/+old", avatarSet: true };
+  f.data.set("group:test-person", event); f.data.set(`event:${event.key}`, event); f.data.set(`delivery:${event.key}:1`, { eventKey: event.key, userId: 1, status: "sent", messageId: 12, skipped: true });
+  const request = chatId => new Request("https://example.test/admin/recreate-deleted-groups", { method: "POST", headers: { Authorization: `Bearer ${f.env.TEST_ADMIN_TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ resetId: "restore-test", groups: [{ login: MEMBER.login, chatId }] }) });
+  assert.equal((await f.engine.fetch(request("100"))).status, 409); f.data.get("config").enabled = false;
+  assert.equal((await f.engine.fetch(request("999"))).status, 400); assert.equal(f.data.has("group:test-person"), true);
+  assert.equal((await f.engine.fetch(request("100"))).status, 200);
+  assert.equal(f.data.has("group:test-person"), false); assert.equal(f.data.get(`event:${event.key}`).chatId, undefined); assert.equal(f.data.get(`event:${event.key}`).createStarted, false);
+  assert.equal(f.data.get(`delivery:${event.key}:1`).status, "sent"); assert.equal(f.data.get(`delivery:${event.key}:1`).messageId, 12); assert.equal(f.data.get(`delivery:${event.key}:1`).skipped, false);
+  f.data.set("group:test-person", { chatId: "300" }); await f.engine.fetch(request("100")); assert.equal(f.data.get("group:test-person").chatId, "300");
+});
 
 test("chat avatar import reads only the matching private asset", async () => {
   const f = fixture(); const fetched = [];
@@ -403,7 +414,7 @@ test("presentation updates rename and edit existing records without sending agai
   const f = fixture([{ ...MEMBER, telegramUsername: "test_person" }]);
   const config = { ...f.data.get("config"), presentationEnabled: true };
   const event = { ...dueEvents([MEMBER], "2026-11-27")[0], title: "др 2 дек | Маша Примерова", chatId: "100", avatarSet: true, inviteUrl: "https://t.me/+old" };
-  const keyboard = [[{ text: "Добавиться", url: event.inviteUrl }, { text: "В другой раз", callback_data: `skip:${event.key}` }]];
+  const keyboard = [[{ text: "Добавиться", url: event.inviteUrl }]];
   f.data.set(`event:${event.key}`, event);
   f.data.set(`delivery:${event.key}:1`, { status: "sent", eventKey: event.key, userId: 1, messageId: 123, keyboard });
   await f.engine.tick(config, "2026-11-27");
@@ -415,11 +426,12 @@ test("presentation updates rename and edit existing records without sending agai
   assert.deepEqual(f.calls.find(c => c.method === "editMessageText").params.reply_markup.inline_keyboard, keyboard);
   assert.equal(f.data.get(`delivery:${event.key}:1`).status, "sent");
 });
-test("editing a declined reminder never restores its buttons", async () => {
+test("a previously declined invitation regains its permanent join button even when its text is unchanged", async () => {
   const f = fixture([{ ...MEMBER, telegramUsername: "test_person" }]);
   const event = { ...dueEvents([MEMBER], "2026-11-27")[0], chatId: "100", avatarSet: true, inviteUrl: "https://t.me/+old" };
   f.data.set(`event:${event.key}`, event);
-  f.data.set(`delivery:${event.key}:1`, { status: "sent", eventKey: event.key, userId: 1, messageId: 123, skipped: true, keyboard: [] });
+  f.data.set(`delivery:${event.key}:1`, { status: "sent", eventKey: event.key, userId: 1, messageId: 123, skipped: true, keyboard: [], presentationText: event.text });
   await f.engine.syncPresentation({ ...f.data.get("config"), presentationEnabled: true });
-  assert.deepEqual(f.calls.find(c => c.method === "editMessageText").params.reply_markup.inline_keyboard, []);
+  assert.deepEqual(f.calls.find(c => c.method === "editMessageText").params.reply_markup.inline_keyboard, [[{ text: "Добавиться", url: event.inviteUrl }]]);
+  assert.equal(f.data.get(`delivery:${event.key}:1`).skipped, false);
 });
