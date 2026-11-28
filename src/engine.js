@@ -1,5 +1,5 @@
 import { BotAPI, BotError } from "./bot-api.js";
-import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, START_ENTITIES, SUBSCRIBED_TEXT, START_KEYBOARD, reminderKeyboard } from "./domain.js";
+import { dueEvents, formatEvent, telegramUsername, moscowDate, SUBSCRIBED_TEXT, reminderKeyboard } from "./domain.js";
 import { withTelegram, safeError } from "./telegram.js";
 import { BUILD, json, same } from "./common.js";
 import { AnnualChats } from "./annual.js";
@@ -313,10 +313,11 @@ export class BirthdayEngine {
     if (message?.chat?.type !== "private" || message.from?.is_bot) return;
     const id = message.chat.id, command = (message.text || "").split(/\s/)[0].split("@")[0];
     if (command === "/start") {
+      await s.put(`subscriber:${id}`, { userId: id, active: true });
       await this.lifecycle.record(message.from, id, true, "start");
-      const sticker = (await s.get("config"))?.groupStickers?.["0"];
+      const sticker = (await s.get("config"))?.subscriptionSticker;
       if (sticker) await this.bot.call("sendSticker", { chat_id: id, sticker });
-      await this.bot.send(id, START_TEXT, START_KEYBOARD, START_ENTITIES);
+      await this.bot.send(id, SUBSCRIBED_TEXT);
     }
     else if (command === "/stop") {
       await s.put(`subscriber:${id}`, { userId: id, active: false });

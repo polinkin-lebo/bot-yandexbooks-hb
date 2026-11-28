@@ -61,14 +61,14 @@ test("scenario reset requires a paused bot and an exact set of deleted chats", a
   assert.equal((await (await reset(["100"])).json()).alreadyReset, true);
   assert.equal(f.data.has("subscriber:2"), true);
 });
-test("after a scenario reset no groups are created until someone subscribes", async () => {
+test("after a reset only Telegram Start opens the subscription gate", async () => {
   const f = fixture(); f.data.delete("subscriber:1");
   const config = { ...f.data.get("config"), annualEnabled: true, awaitingFirstSubscription: true }; f.data.set("config", config);
   let ticks = 0; f.engine.annual.tick = async () => { ticks++; };
   await f.engine.tick(config); assert.equal(ticks, 0);
-  await f.engine.processUpdate({ message: { text: "/start", chat: { id: 1, type: "private" }, from: { id: 1 } } });
+  await f.engine.processUpdate({ message: { text: "/status", chat: { id: 1, type: "private" }, from: { id: 1 } } });
   await f.engine.tick(config); assert.equal(ticks, 0);
-  f.data.set("subscriber:1", { active: true });
+  await f.engine.processUpdate({ message: { text: "/start", chat: { id: 1, type: "private" }, from: { id: 1 } } });
   await f.engine.tick(config); assert.equal(ticks, 1); assert.equal(f.data.get("config").awaitingFirstSubscription, false);
 });
 
@@ -89,15 +89,15 @@ test("chat avatar import rejects paths outside the selected employee asset", asy
   }
   assert.equal(fetched, false);
 });
-test("start sends three balloons before the exact welcome text and subscription buttons", async () => {
+test("Telegram Start subscribes immediately and sends one balloon without a second welcome or Start button", async () => {
   const f = fixture();
-  f.data.set("config", { ...f.data.get("config"), groupStickers: { 0: "three-balloons" } });
+  f.data.set("config", { ...f.data.get("config"), subscriptionSticker: "one-balloon", groupStickers: { 0: "three-balloons" } });
   await f.engine.processUpdate({ message: { text: "/start", chat: { id: 2, type: "private" }, from: { id: 2 } } });
-  assert.deepEqual(f.calls[0], { method: "sendSticker", params: { chat_id: 2, sticker: "three-balloons" } });
-  assert.equal(f.calls[1].text, START_TEXT);
-  assert.deepEqual(f.calls[1].keyboard, START_KEYBOARD);
-  assert.deepEqual(f.calls[1].entities, START_ENTITIES);
-  assert.equal(f.data.has("subscriber:2"), false);
+  assert.deepEqual(f.calls[0], { method: "sendSticker", params: { chat_id: 2, sticker: "one-balloon" } });
+  assert.equal(f.calls[1].text, SUBSCRIBED_TEXT);
+  assert.equal(f.calls[1].keyboard, undefined);
+  assert.equal(f.calls.some(c => c.text === START_TEXT), false);
+  assert.equal(f.data.get("subscriber:2").active, true);
 });
 test("welcome preserves the requested three paragraphs and the branded animated sunglasses emoji", () => {
   assert.deepEqual(START_TEXT.split("\n\n"), [
@@ -317,7 +317,7 @@ test("duplicate webhook is queued once, unauthenticated update is rejected", asy
   await f.engine.processUpdates();
   await f.engine.fetch(request(f.env.WEBHOOK_SECRET));
   await f.engine.processUpdates();
-  assert.equal(f.calls.filter(c => c.text === START_TEXT).length, 1);
+  assert.equal(f.calls.filter(c => c.text === SUBSCRIBED_TEXT).length, 1);
 });
 test("stop disables reminders and skip declines only a single birthday", async () => {
   const f = fixture();
@@ -355,7 +355,7 @@ test("expired callback still confirms a persisted subscription", async () => {
   f.engine.bot.call = async () => { throw new BotError("answerCallbackQuery", { error_code: 400 }); };
   await f.engine.processUpdate({ callback_query: { id: "old", from: { id: 2 }, message: { chat: { id: 2, type: "private" } }, data: "subscribe" } });
   assert.equal(f.data.get("subscriber:2").active, true);
-  assert.ok(f.calls.some(c => c.id === 2 && c.text.includes("Супер!")));
+  assert.ok(f.calls.some(c => c.id === 2 && c.text === SUBSCRIBED_TEXT));
 });
 test("wake replaces an expired alarm after an interrupted run", async () => {
   const f = fixture();
@@ -368,7 +368,7 @@ test("webhook accepts a reset update ID lower than the old polling offset", asyn
   const request = new Request("https://example.test/telegram", { method: "POST", headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": f.env.WEBHOOK_SECRET }, body: JSON.stringify({ update_id: 3, message: { text: "/start", chat: { id: 1, type: "private" }, from: { id: 1 } } }) });
   await f.engine.fetch(request);
   assert.equal(f.data.get("update:3").status, "done");
-  assert.equal(f.calls.filter(c => c.text === START_TEXT).length, 1);
+  assert.equal(f.calls.filter(c => c.text === SUBSCRIBED_TEXT).length, 1);
 });
 test("Staff handle follows the full display name only in reminder text", () => {
   const e = formatEvent({ ...MEMBER, telegramUsername: "@test_person" }, "2026-12-02");
