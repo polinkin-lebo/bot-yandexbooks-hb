@@ -74,3 +74,23 @@ export function mondaySlot(now = new Date()) {
   const days = (weekday + 6) % 7 + (weekday === 1 && hour < 9 ? 7 : 0);
   return new Date(date.getTime() - days * 86400000).toISOString().slice(0, 10);
 }
+
+export async function probeStaffNetwork(env = {}) {
+  let network, customCA;
+  try { const response = await fetch("https://mcp.yandex.net/", { signal: AbortSignal.timeout(7000) }); network = { reachable: true, httpStatus: response.status }; }
+  catch (error) { network = { reachable: false, type: error.name, detail: String(error.message).slice(0, 160) }; }
+  try { const { createSecureContext } = await import("node:tls"); createSecureContext({ ca: "PUBLIC_CA_PROBE" }); customCA = { accepted: true }; }
+  catch (error) { customCA = { accepted: false, code: error.code, detail: String(error.message).slice(0, 160) }; }
+  const direct = await Promise.all(["mcp.yandex.net", "5.255.240.113"].map(async host => {
+    const { connect } = await import("node:tls");
+    return new Promise(resolve => {
+      let socket; const done = result => { clearTimeout(timer); socket?.destroy(); resolve({ host, ...result }); };
+      const timer = setTimeout(() => done({ connected: false, error: "TIMEOUT" }), 7000);
+      try {
+        socket = connect({ host, port: 443, servername: "mcp.yandex.net", ...(env.STAFF_CA_BUNDLE ? { ca: env.STAFF_CA_BUNDLE } : {}) }, () => done({ connected: true, authorized: socket.authorized }));
+        socket.on("error", error => done({ connected: false, error: error.code || error.name, detail: String(error.message).slice(0, 160) }));
+      } catch (error) { done({ connected: false, error: error.code || error.name, detail: String(error.message).slice(0, 160) }); }
+    });
+  }));
+  return { network, customCA, caConfigured: Boolean(env.STAFF_CA_BUNDLE), direct };
+}

@@ -106,7 +106,7 @@ export class Operations {
       const people = await fetchStaffRoster(this.e.env.STAFF_MCP_TOKEN, undefined, config.staffBranch);
       await this.applyRoster(people, slot);
     } catch (error) {
-      await this.s.put("staff-sync", { ...old, retryAt: now.getTime() + 3600000, error: safeError(error, this.e.env) });
+      await this.s.put("staff-sync", { ...old, status: "retry", retryAt: now.getTime() + 3600000, error: safeError(error, this.e.env) });
       await this.e.alert("Не удалось свериться со Стафом. Последний проверенный список сохранён; уведомления об изменениях команды временно недоступны. /status — состояние бота.", "staff-sync");
     }
   }
@@ -128,7 +128,7 @@ export class Operations {
       if (removed.some(m => samePerson(m, identity, this.e.env.OWNER_TELEGRAM_ID, config.ownerLogin))) await this.s.put(key, { ...sub, active: false, staffInactive: true });
     }
     if (!bootstrap && (added.length || removed.length)) {
-      const text = ["Еженедельная сверка команды со Стафом", added.length ? `Новые сотрудники — расскажи им про @yandexbooks_hb_bot:\n${added.map(m => `${m.displayName}${m.telegramUsername ? ` @${m.telegramUsername}` : ""}\nhttps://staff.yandex-team.ru/${m.login}`).join("\n\n")}` : "Новых сотрудников нет.", removed.length ? `Больше не в ветке команды — уведомления отключены. Удаление из чатов остаётся за Ташей:\n${removed.map(m => m.displayName).join("\n")}` : "Выбывших сотрудников нет."].join("\n\n");
+      const text = ["Еженедельная сверка команды со Стафом", added.length ? `Новые сотрудники — расскажи им про @yandexbooks_hb_bot:\n${added.map(m => `${m.displayName}${m.telegramUsername ? ` @${m.telegramUsername}` : ""}\nhttps://yandex-team.ru/staff/${m.login}`).join("\n\n")}` : "Новых сотрудников нет.", removed.length ? `Больше не в ветке команды — уведомления отключены. Удаление из чатов остаётся за Ташей:\n${removed.map(m => m.displayName).join("\n")}` : "Выбывших сотрудников нет."].join("\n\n");
       await this.s.put(`owner-notification:staff:${slot}`, { status: "queued", at: new Date().toISOString(), text });
     }
     await this.s.put("staff-sync", { status: "complete", slot, lastSuccessAt: new Date().toISOString(), count: people.length, added: added.map(m => m.login), removed: removed.map(m => m.login) });

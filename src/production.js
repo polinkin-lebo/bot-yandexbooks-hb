@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { BirthdayEngine } from "./engine.js";
 import { BUILD, json, same } from "./common.js";
+import { probeStaffNetwork } from "./staff.js";
 
 const coordinator = env => env.BIRTHDAYS.get(env.BIRTHDAYS.idFromName("production-v1"));
 
@@ -16,6 +17,7 @@ export default {
       return coordinator(env).fetch(request);
     }
     if (!same(request.headers.get("Authorization"), `Bearer ${env.TEST_ADMIN_TOKEN || ""}`) || !env.TEST_ADMIN_TOKEN) return json({ error: "Unauthorized" }, 401);
+    if (path === "/admin/staff-network" && request.method === "GET") return json(await probeStaffNetwork(env));
     if (!path.startsWith("/admin/")) return json({ error: "Not found" }, 404);
     return coordinator(env).fetch(request);
   },

@@ -93,3 +93,12 @@ test("manual retry requires a separate confirmation and cannot replay Telegram c
   f.data.set("review-case:two", { key: "update:123" }); f.data.set("update:123", { status: "failed" });
   await f.ops.review("two", "retryconfirm"); assert.equal(f.data.get("update:123").status, "failed");
 });
+
+test("Staff access failure preserves the last successful snapshot and records retry rather than success", async () => {
+  const f = fixture(), config = f.data.get("config"); config.staffSyncEnabled = true; config.staffBranch = "test-department";
+  f.data.set("staff-sync", { status: "complete", slot: "2026-11-23", lastSuccessAt: "2026-11-23T06:00:00Z" });
+  await f.ops.weekly(config, new Date("2026-11-30T06:00:00Z"));
+  assert.equal(f.data.get("staff-sync").status, "retry");
+  assert.equal(f.data.get("staff-sync").lastSuccessAt, "2026-11-23T06:00:00Z");
+  assert.equal(f.data.get("config").members.every(m => m.staffActive), true);
+});
