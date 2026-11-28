@@ -450,3 +450,13 @@ test("a previously declined invitation regains its permanent join button even wh
   assert.deepEqual(f.calls.find(c => c.method === "editMessageText").params.reply_markup.inline_keyboard, [[{ text: "Добавиться", url: event.inviteUrl }]]);
   assert.equal(f.data.get(`delivery:${event.key}:1`).skipped, false);
 });
+
+test("a clean scenario waits silently for Start and stays healthy without treating a stalled active bot as healthy", async () => {
+  const f = fixture(); f.data.delete("subscriber:1"); f.data.get("config").awaitingFirstSubscription = true;
+  let backgroundWork = 0; f.engine.ops.weekly = async () => { backgroundWork++; }; f.engine.tick = async () => { backgroundWork++; };
+  await f.engine.alarm(); assert.equal(backgroundWork, 0); assert.equal(f.calls.length, 0);
+  const heartbeat = () => f.engine.fetch(new Request("https://example.test/admin/heartbeat", { headers: { Authorization: `Bearer ${f.env.TEST_ADMIN_TOKEN}` } }));
+  let response = await heartbeat(); assert.equal(response.status, 200); assert.equal((await response.json()).waitingForStart, true);
+  f.data.get("config").awaitingFirstSubscription = false; assert.equal((await heartbeat()).status, 503);
+  f.data.get("config").awaitingFirstSubscription = true; f.data.get("config").enabled = false; assert.equal((await heartbeat()).status, 503);
+});

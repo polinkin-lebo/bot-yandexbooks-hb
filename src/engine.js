@@ -64,8 +64,9 @@ export class BirthdayEngine {
       }
       if (path === "/admin/heartbeat" && request.method === "GET") {
         const config = await s.get("config"), tick = await s.get("last-tick");
-        const ok = Boolean(config?.enabled && tick?.at && Date.now() - Date.parse(tick.at) < 10 * 60000);
-        return json({ ok, enabled: Boolean(config?.enabled), lastTickAt: tick?.at || null }, ok ? 200 : 503);
+        const waitingForStart = Boolean(config?.awaitingFirstSubscription);
+        const ok = Boolean(config?.enabled && (waitingForStart || tick?.at && Date.now() - Date.parse(tick.at) < 10 * 60000));
+        return json({ ok, enabled: Boolean(config?.enabled), waitingForStart, lastTickAt: tick?.at || null }, ok ? 200 : 503);
       }
 
       if (path === "/admin/owner-notice-replay" && request.method === "POST") {
@@ -338,6 +339,8 @@ export class BirthdayEngine {
       const config = await this.ctx.storage.get("config");
       if (!config?.enabled) return;
       await this.processUpdates();
+      const current = await this.ctx.storage.get("config");
+      if (current.awaitingFirstSubscription && ![...(await this.ctx.storage.list({ prefix: "subscriber:" })).values()].some(s => s.active)) return;
       await this.ops.weekly(await this.ctx.storage.get("config"));
       await this.ops.restorePending(await this.ctx.storage.get("config"));
       await this.tick(await this.ctx.storage.get("config"));
