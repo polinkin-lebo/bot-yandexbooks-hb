@@ -4,7 +4,7 @@ import { withTelegram, safeError } from "./telegram.js";
 import { BUILD, json, same } from "./common.js";
 import { AnnualChats } from "./annual.js";
 import { UserLifecycle } from "./lifecycle.js";
-import { Operations } from "./operations.js";
+import { Operations, UPCOMING_BUTTONS } from "./operations.js";
 import { mondaySlot } from "./staff.js";
 
 export class BirthdayEngine {
@@ -54,10 +54,8 @@ export class BirthdayEngine {
         await s.put("staff-sync", { ...await s.get("staff-sync"), slot: null, retryAt: 0 }); await this.ops.weekly(await s.get("config")); return json(await s.get("staff-sync"));
       }
       if (path === "/admin/menu-preview" && request.method === "POST") {
-        await this.ops.menu(this.env.OWNER_TELEGRAM_ID, "home");
+        await this.bot.send(this.env.OWNER_TELEGRAM_ID, "Ближайшие дни рождения", UPCOMING_BUTTONS);
         await this.ops.menu(this.env.OWNER_TELEGRAM_ID, "upcoming");
-        await this.ops.menu(this.env.OWNER_TELEGRAM_ID, "invitations");
-        await this.ops.report(this.env.OWNER_TELEGRAM_ID);
         return json({ sentToOwner: true });
       }
       if (path === "/admin/watchdog" && request.method === "POST") {
@@ -407,7 +405,7 @@ export class BirthdayEngine {
         catch (e) { if (e.code !== 400) throw e; } // Expired callback must not undo a saved subscription.
         const sticker = action === "subscribe" && (await s.get("config"))?.subscriptionSticker;
         if (sticker) await this.bot.call("sendSticker", { chat_id: id, sticker });
-        await this.bot.send(id, action === "subscribe" ? SUBSCRIBED_TEXT : "Хорошо, не буду присылать напоминания. Если передумаешь, нажми /start");
+        await this.bot.send(id, action === "subscribe" ? SUBSCRIBED_TEXT : "Хорошо, не буду присылать напоминания. Если передумаешь, нажми /start", action === "subscribe" && (await s.get("config"))?.featuresEnabled ? UPCOMING_BUTTONS : undefined);
       } else if (action.startsWith("skip:")) {
         const key = `delivery:${action.slice(5)}:${id}`, old = await s.get(key), event = await s.get(`event:${action.slice(5)}`);
         await this.bot.call("answerCallbackQuery", { callback_query_id: query.id, text: "Добавиться можно в любой момент." });
@@ -430,8 +428,7 @@ export class BirthdayEngine {
       await this.lifecycle.record(message.from, id, true, "start");
       const sticker = (await s.get("config"))?.subscriptionSticker;
       if (sticker) await this.bot.call("sendSticker", { chat_id: id, sticker });
-      await this.bot.send(id, SUBSCRIBED_TEXT);
-      if ((await s.get("config"))?.featuresEnabled) await this.ops.menu(id);
+      await this.bot.send(id, SUBSCRIBED_TEXT, (await s.get("config"))?.featuresEnabled ? UPCOMING_BUTTONS : undefined);
     }
     else if (command === "/stop") {
       await s.put(`subscriber:${id}`, { ...await s.get(`subscriber:${id}`), userId: id, active: false });

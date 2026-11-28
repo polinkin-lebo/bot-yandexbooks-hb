@@ -47,14 +47,17 @@ test("incomplete or suspicious Staff snapshots never mass-disable employees", as
   const f = fixture(); await assert.rejects(f.ops.applyRoster([{ login: "masha" }], "2026-11-30"), /REQUIRES_REVIEW/);
   assert.equal(f.data.get("config").members.every(m => m.staffActive), true);
 });
-test("invitation menu uses permanent current URLs and isolates another subscriber's invitations", async () => {
+test("legacy invitations open the upcoming list with current links, names and dates", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-28T10:00:00Z") });
   const f = fixture(), event = formatEvent(f.member, "2026-12-02");
   f.data.set("subscriber:10", { userId: 10, active: true });
   f.data.set(`event:${event.key}`, event); f.data.set(`delivery:${event.key}:10`, { eventKey: event.key, userId: 10, status: "sent" });
   f.data.set("delivery:keep:2026:20", { eventKey: "keep:2026", userId: 20, status: "sent" });
   f.data.set("group:masha", { botsReady: true, inviteUrl: "https://t.me/+current" });
   await f.ops.menu(10, "invitations");
-  assert.match(f.calls[0].text, /Маша Примерова/); assert.equal(f.calls[0].keyboard[0][0].url, "https://t.me/+current");
+  assert.equal(f.calls[0].keyboard[0][0].text, "Добавиться в чат | Маша Примерова 2 декабря");
+  assert.equal(f.calls[0].keyboard[0][0].url, "https://t.me/+current");
+  assert.equal(f.calls[0].keyboard.length, 1);
   assert.equal(f.calls[0].text.includes("Саша"), false);
 });
 test("owner restore request is idempotent and cannot delete a newer replacement group", async () => {

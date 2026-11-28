@@ -3,7 +3,7 @@ import { botChatId, isParticipant } from "./annual.js";
 import { fetchStaffRoster, mondaySlot } from "./staff.js";
 import { safeError } from "./telegram.js";
 
-const MENU = [[{ text: "Ближайшие дни рождения", callback_data: "menu:upcoming" }], [{ text: "Мои приглашения", callback_data: "menu:invitations" }]];
+export const UPCOMING_BUTTONS = [[{ text: "Ближайшие дни рождения", callback_data: "menu:upcoming" }]];
 export function samePerson(member, user, ownerId, ownerLogin) {
   if (String(user.userId ?? user.id) === String(ownerId) && member.login === ownerLogin) return true;
   if (member.telegramUserId) return String(member.telegramUserId) === String(user.userId ?? user.id);
@@ -37,32 +37,22 @@ export class Operations {
     if (!(await this.s.get(`subscriber:${userId}`))?.active) return this.e.bot.send(userId, "Напоминания отключены. Для просмотра приглашений нажми /start");
     const sub = await this.s.get(`subscriber:${userId}`);
     if (!(await this.recipientAllowed(sub, null))) return this.e.bot.send(userId, "Подписка на дни рождения этой команды больше недоступна.");
-    if (kind === "home") return this.e.bot.send(userId, "Что посмотрим?", MENU);
-    const today = moscowDate(), events = dueEvents(config.members.filter(m => m.staffActive !== false), today), rows = [];
-    if (kind === "upcoming") {
-      for (const event of events) if (await this.recipientAllowed(sub, event.login)) rows.push({ event });
-    } else {
-      const seen = new Set();
-      for (const delivery of (await this.s.list({ prefix: "delivery:" })).values()) {
-        if (String(delivery.userId) !== String(userId) || delivery.status !== "sent" || seen.has(delivery.eventKey)) continue;
-        const event = await this.s.get(`event:${delivery.eventKey}`);
-        if (!event || !config.members.some(m => m.login === event.login && m.staffActive !== false) || !await this.recipientAllowed(sub, event.login)) continue;
-        seen.add(delivery.eventKey); rows.push({ event });
-      }
-      rows.sort((a, b) => b.event.birthday.localeCompare(a.event.birthday));
+    // Older menu and invitation buttons open the same upcoming birthdays.
+    const today = moscowDate(), rows = [];
+    for (const event of dueEvents(config.members.filter(m => m.staffActive !== false), today)) {
+      if (await this.recipientAllowed(sub, event.login)) rows.push({ event });
     }
     const size = 6, pages = Math.max(1, Math.ceil(rows.length / size)); page = Math.max(0, Math.min(page, pages - 1));
-    const buttons = [], lines = [kind === "upcoming" ? "Ближайшие дни рождения · 10 дней" : "Мои приглашения"];
+    const buttons = [], lines = ["Ближайшие дни рождения · 10 дней"];
     for (const { event } of rows.slice(page * size, (page + 1) * size)) {
       const person = config.members.find(m => m.login === event.login), group = await this.s.get(`group:${event.login}`);
       const date = event.text?.match(/день рождения (.+?)(?:\n|$)/)?.[1] || event.birthday;
-      lines.push(`${personName(person)} — ${date}${!group?.botsReady || group.unavailable ? " · чат готовится" : ""}`);
-      if (group?.botsReady && !group.unavailable && group.inviteUrl) buttons.push([{ text: `Добавиться · ${personName(person)}`, url: group.inviteUrl }]);
+      if (!group?.botsReady || group.unavailable) lines.push(`${personName(person)} — ${date} · чат готовится`);
+      if (group?.botsReady && !group.unavailable && group.inviteUrl) buttons.push([{ text: `Добавиться в чат | ${personName(person)} ${date}`, url: group.inviteUrl }]);
     }
-    if (!rows.length) lines.push(kind === "upcoming" ? "В ближайшие 10 дней дней рождения нет." : "Пока приглашений нет. Они появятся здесь, когда бот пришлёт первое напоминание.");
-    if (pages > 1) buttons.push([...(page ? [{ text: "←", callback_data: `menu:${kind}:${page - 1}` }] : []), ...(page + 1 < pages ? [{ text: "→", callback_data: `menu:${kind}:${page + 1}` }] : [])]);
-    buttons.push([{ text: "В меню", callback_data: "menu:home" }]);
-    return this.e.bot.send(userId, lines.join("\n\n"), buttons);
+    if (!rows.length) lines.push("В ближайшие 10 дней дней рождения нет.");
+    if (pages > 1) buttons.push([...(page ? [{ text: "←", callback_data: `menu:upcoming:${page - 1}` }] : []), ...(page + 1 < pages ? [{ text: "→", callback_data: `menu:upcoming:${page + 1}` }] : [])]);
+    return this.e.bot.send(userId, lines.join("\n\n"), buttons.length ? buttons : undefined);
   }
   async report(userId) {
     if (String(userId) !== String(this.e.env.OWNER_TELEGRAM_ID)) return;

@@ -120,11 +120,12 @@ test("chat avatar import rejects paths outside the selected employee asset", asy
 });
 test("Telegram Start subscribes immediately and sends one balloon without a second welcome or Start button", async () => {
   const f = fixture();
-  f.data.set("config", { ...f.data.get("config"), subscriptionSticker: "one-balloon", groupStickers: { 0: "three-balloons" } });
+  f.data.set("config", { ...f.data.get("config"), featuresEnabled: true, subscriptionSticker: "one-balloon", groupStickers: { 0: "three-balloons" } });
   await f.engine.processUpdate({ message: { text: "/start", chat: { id: 2, type: "private" }, from: { id: 2 } } });
   assert.deepEqual(f.calls[0], { method: "sendSticker", params: { chat_id: 2, sticker: "one-balloon" } });
   assert.equal(f.calls[1].text, SUBSCRIBED_TEXT);
-  assert.equal(f.calls[1].keyboard, undefined);
+  assert.deepEqual(f.calls[1].keyboard, [[{ text: "Ближайшие дни рождения", callback_data: "menu:upcoming" }]]);
+  assert.equal(f.calls.filter(c => c.text).length, 1);
   assert.equal(f.calls.some(c => c.text === START_TEXT), false);
   assert.equal(f.data.get("subscriber:2").active, true);
 });
