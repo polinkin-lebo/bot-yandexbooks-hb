@@ -39,6 +39,12 @@ export class BirthdayEngine {
       }
       if (!same(request.headers.get("Authorization"), `Bearer ${this.env.TEST_ADMIN_TOKEN || ""}`) || !this.env.TEST_ADMIN_TOKEN) return json({ error: "Unauthorized" }, 401);
       if (path === "/admin/status" && request.method === "GET") return json(await this.status());
+      if (path === "/admin/owner-notice-replay" && request.method === "POST") {
+        const { replayId } = await request.json();
+        if (!/^[a-z0-9-]{1,64}$/.test(replayId || "")) return json({ error: "INVALID_REPLAY" }, 400);
+        if (!(await s.get(`subscriber:${this.env.OWNER_TELEGRAM_ID}`))?.active) return json({ error: "OWNER_NOT_SUBSCRIBED" }, 409);
+        return json(await this.restartOwnerNotices(replayId));
+      }
       if (path === "/admin/recreate-deleted-groups" && request.method === "POST") {
         const { resetId, groups } = await request.json();
         if (!/^[a-z0-9-]{1,64}$/.test(resetId || "") || !Array.isArray(groups) || !groups.length || groups.some(g => !/^[a-z0-9-]+$/.test(g.login || "") || !/^\d+$/.test(g.chatId || "")) || new Set(groups.map(g => g.login)).size !== groups.length) return json({ error: "INVALID_RESTORE" }, 400);
@@ -77,6 +83,7 @@ export class BirthdayEngine {
         this.running = true;
         try {
           const keys = new Set([`subscriber:${owner}`, `user-lifecycle:${owner}`]);
+          for (const key of (await s.list({ prefix: "owner-notice-round:" })).keys()) keys.add(key);
           for (const prefix of ["delivery:", "owner-notification:", "join-request:"]) {
             for (const [key, row] of await s.list({ prefix })) if (String(row.userId) === owner) keys.add(key);
           }
@@ -101,7 +108,7 @@ export class BirthdayEngine {
         try {
           await s.put(auditKey, { status: "clearing", deletedChatIds: expected });
           const cleared = {};
-          for (const prefix of ["event:", "group:", "delivery:", "subscriber:", "group-reminder:", "join-request:", "update:", "preview:", "alert:", "user-lifecycle:", "owner-notification:"]) {
+          for (const prefix of ["event:", "group:", "delivery:", "subscriber:", "group-reminder:", "join-request:", "update:", "preview:", "alert:", "user-lifecycle:", "owner-notification:", "owner-notice-round:"]) {
             const keys = [...(await s.list({ prefix })).keys()];
             cleared[prefix] = keys.length;
             for (let i = 0; i < keys.length; i += 100) await s.delete(keys.slice(i, i + 100));
@@ -178,7 +185,7 @@ export class BirthdayEngine {
       }
       if (path === "/admin/backup" && request.method === "GET") {
         const data = {};
-        for (const prefix of ["event:", "delivery:", "subscriber:", "update:", "avatar-meta:", "group:", "group-reminder:", "join-request:", "portrait-meta:", "user-lifecycle:", "owner-notification:"]) data[prefix] = Object.fromEntries(await s.list({ prefix }));
+        for (const prefix of ["event:", "delivery:", "subscriber:", "update:", "avatar-meta:", "group:", "group-reminder:", "join-request:", "portrait-meta:", "user-lifecycle:", "owner-notification:", "owner-notice-round:"]) data[prefix] = Object.fromEntries(await s.list({ prefix }));
         return json({ at: new Date().toISOString(), bookmark: await s.getCurrentBookmark(), config: await s.get("config"), data });
       }
       if (path === "/admin/pause" && request.method === "POST") {
@@ -335,7 +342,7 @@ export class BirthdayEngine {
     if (membership?.chat?.type === "private") {
       const id = membership.chat.id, status = membership.new_chat_member?.status;
       if (status === "kicked" || status === "left") {
-        await s.put(`subscriber:${id}`, { userId: id, active: false });
+        await s.put(`subscriber:${id}`, { ...await s.get(`subscriber:${id}`), userId: id, active: false });
         await this.lifecycle.record(membership.chat, id, false, "blocked");
       } else if (status === "member") await this.lifecycle.record(membership.chat, id, true, "connected");
       return;
@@ -345,7 +352,8 @@ export class BirthdayEngine {
       const id = query.from.id, message = query.message, action = query.data || "";
       if (message?.chat?.type !== "private" || message.chat.id !== id) return;
       if (action === "subscribe" || action === "unsubscribe") {
-        await s.put(`subscriber:${id}`, { userId: id, active: action === "subscribe" });
+        await s.put(`subscriber:${id}`, { ...await s.get(`subscriber:${id}`), userId: id, active: action === "subscribe" });
+        if (action === "subscribe" && String(id) === String(this.env.OWNER_TELEGRAM_ID)) await this.restartOwnerNotices(`callback-${query.id}`);
         await this.lifecycle.record(query.from, id, action === "subscribe", action);
         try { await this.bot.call("answerCallbackQuery", { callback_query_id: query.id }); }
         catch (e) { if (e.code !== 400) throw e; } // Expired callback must not undo a saved subscription.
@@ -367,19 +375,31 @@ export class BirthdayEngine {
     if (message?.chat?.type !== "private" || message.from?.is_bot) return;
     const id = message.chat.id, command = (message.text || "").split(/\s/)[0].split("@")[0];
     if (command === "/start") {
-      await s.put(`subscriber:${id}`, { userId: id, active: true });
+      await s.put(`subscriber:${id}`, { ...await s.get(`subscriber:${id}`), userId: id, active: true });
+      if (String(id) === String(this.env.OWNER_TELEGRAM_ID)) await this.restartOwnerNotices(`telegram-${update.update_id ?? message.message_id ?? crypto.randomUUID()}`);
       await this.lifecycle.record(message.from, id, true, "start");
       const sticker = (await s.get("config"))?.subscriptionSticker;
       if (sticker) await this.bot.call("sendSticker", { chat_id: id, sticker });
       await this.bot.send(id, SUBSCRIBED_TEXT);
     }
     else if (command === "/stop") {
-      await s.put(`subscriber:${id}`, { userId: id, active: false });
+      await s.put(`subscriber:${id}`, { ...await s.get(`subscriber:${id}`), userId: id, active: false });
       await this.lifecycle.record(message.from, id, false, "stop");
       await this.bot.send(id, "Напоминания отключены. Чтобы подписаться снова, нажми /start");
     } else if (command === "/status") {
       await this.bot.send(id, (await s.get(`subscriber:${id}`))?.active ? "Ты подписан на напоминания." : "Ты пока не подписан. Нажми /start");
     } else await this.bot.send(id, "Чтобы подписаться на дни рождения команды, нажми /start");
+  }
+  async restartOwnerNotices(replayId) {
+    const s = this.ctx.storage, auditKey = `owner-notice-round:${replayId}`;
+    const previous = await s.get(auditKey);
+    if (previous) return previous;
+    const key = `subscriber:${this.env.OWNER_TELEGRAM_ID}`, subscriber = await s.get(key);
+    const ownerNoticeRound = (subscriber?.ownerNoticeRound || 0) + 1;
+    const receipt = { ownerNoticeRound, at: new Date().toISOString() };
+    await s.put({ [key]: { ...subscriber, ownerNoticeRound }, [auditKey]: receipt });
+    await this.wake(1000);
+    return receipt;
   }
   async tick(config, today = moscowDate()) {
     if (config.awaitingFirstSubscription) {

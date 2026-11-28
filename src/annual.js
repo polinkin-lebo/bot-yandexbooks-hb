@@ -125,10 +125,10 @@ export class AnnualChats {
     const subscribers = [...(await this.s.list({ prefix: "subscriber:" })).values()].filter(x => x.active);
     let attempted = 0;
     for (const sub of subscribers) {
-      const key = `delivery:${event.key}:${sub.userId}`, old = await this.s.get(key);
-      // The owner always receives one notice per birthday year, even in an
-      // existing group. A historic membership skip can be delivered once.
       const ownerNotice = String(sub.userId) === String(this.e.env.OWNER_TELEGRAM_ID);
+      const key = `delivery:${event.key}:${sub.userId}${ownerNotice && sub.ownerNoticeRound ? `:start:${sub.ownerNoticeRound}` : ""}`, old = await this.s.get(key);
+      // The owner gets one notice per birthday year in each explicit Start
+      // session, even in an existing group. Background ticks never repeat it.
       if (old && !(ownerNotice && old.status === "member") && !(old.status === "retry" && old.retryAt <= Date.now())) continue;
       if (attempted++ >= 20) { await this.e.wake(); break; }
       if (!(await this.s.get(`subscriber:${sub.userId}`))?.active) continue;

@@ -128,6 +128,19 @@ test("Telegram Start subscribes immediately and sends one balloon without a seco
   assert.equal(f.calls.some(c => c.text === START_TEXT), false);
   assert.equal(f.data.get("subscriber:2").active, true);
 });
+test("each owner Start opens a fresh notice round; repeats of the same update do not and stop preserves the counter", async () => {
+  const f = fixture(); const message = text => ({ text, chat: { id: 1, type: "private" }, from: { id: 1 } });
+  await f.engine.processUpdate({ update_id: 101, message: message("/start") });
+  assert.equal(f.data.get("subscriber:1").ownerNoticeRound, 1);
+  await f.engine.processUpdate({ update_id: 101, message: message("/start") });
+  assert.equal(f.data.get("subscriber:1").ownerNoticeRound, 1);
+  await f.engine.processUpdate({ update_id: 102, message: message("/stop") });
+  assert.equal(f.data.get("subscriber:1").ownerNoticeRound, 1);
+  await f.engine.processUpdate({ update_id: 103, message: message("/start") });
+  assert.equal(f.data.get("subscriber:1").ownerNoticeRound, 2);
+  await f.engine.processUpdate({ update_id: 104, message: { text: "/start", chat: { id: 2, type: "private" }, from: { id: 2 } } });
+  assert.equal(f.data.get("subscriber:2").ownerNoticeRound, undefined);
+});
 test("central description preserves the requested four paragraphs", () => {
   assert.deepEqual(START_TEXT.split("\n\n"), [
     "Привет, это бот дней рождения в команде Яндекс Книг 😎",

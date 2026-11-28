@@ -46,6 +46,19 @@ test("owner receives one notice every year in an existing chat while member coll
   assert.equal(f.calls.filter(c => c.method === "sendMessage" && c.userId === 1).length, 2);
   assert.equal(f.calls.some(c => c.method === "getChatMember" && c.params.user_id === 1), false);
 });
+test("an owner restart replays the upcoming birthday once without background duplicates", async () => {
+  const f = fixture(); f.engine.env.OWNER_TELEGRAM_ID = "1";
+  f.data.set("delivery:masha:2026:1", { eventKey: "masha:2026", userId: 1, status: "sent", messageId: 10 });
+  f.data.get("subscriber:1").ownerNoticeRound = 1;
+  await f.tick("2026-11-28"); await f.tick("2026-11-28");
+  assert.equal(f.data.get("delivery:masha:2026:1:start:1").status, "sent");
+  assert.equal(f.calls.filter(c => c.method === "sendMessage" && c.userId === 1).length, 1);
+  f.data.get("subscriber:1").ownerNoticeRound = 2;
+  await f.tick("2026-11-28"); await f.tick("2026-11-28");
+  assert.equal(f.data.get("delivery:masha:2026:1:start:2").status, "sent");
+  assert.equal(f.data.get("delivery:masha:2026:1").messageId, 10);
+  assert.equal(f.calls.filter(c => c.method === "sendMessage" && c.userId === 1).length, 2);
+});
 test("rate-limited invitation retries the text without duplicating its portrait", async () => {
   const f = fixture({ memberStatus: "left" }); portraits(f);
   const send = f.engine.bot.send; let attempts = 0;
