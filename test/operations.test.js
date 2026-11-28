@@ -55,7 +55,7 @@ test("legacy invitations open the upcoming list with current links, names and da
   f.data.set("delivery:keep:2026:20", { eventKey: "keep:2026", userId: 20, status: "sent" });
   f.data.set("group:masha", { botsReady: true, inviteUrl: "https://t.me/+current" });
   await f.ops.menu(10, "invitations");
-  assert.equal(f.calls[0].keyboard[0][0].text, "Добавиться в чат | Маша Примерова 2 декабря");
+  assert.equal(f.calls[0].keyboard[0][0].text, "Добавиться в чат | Маша Примерова 2 дек");
   assert.equal(f.calls[0].keyboard[0][0].url, "https://t.me/+current");
   assert.equal(f.calls[0].keyboard.length, 1);
   assert.equal(f.calls[0].text.includes("Саша"), false);

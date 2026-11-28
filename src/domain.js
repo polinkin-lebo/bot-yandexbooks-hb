@@ -9,12 +9,16 @@ export function telegramUsername(value) {
   const clean = String(value || "").trim().replace(/^@/, "");
   return /^[A-Za-z0-9_]{3,32}$/.test(clean) ? clean : null;
 }
+export function formatShortBirthday(birthday) {
+  const [, month, day] = birthday.split("-").map(Number);
+  return `${day} ${SHORT[month]}`;
+}
 export function formatEvent(member, birthday) {
   const [year, month, day] = birthday.split("-").map(Number);
   const name = personName(member), username = telegramUsername(member.telegramUsername);
   const mention = username ? ` @${username}` : "";
   return { key: `${member.login}:${year}`, login: member.login, birthday,
-    title: `др ${name} | ${day} ${SHORT[month]}`,
+    title: `др ${name} | ${formatShortBirthday(birthday)}`,
     text: `${name}${mention} празднует свой день рождения ${day} ${MONTHS[month]}\nЕсли хочешь поздравить ${member.gender === "female" ? "её" : "его"} и поучаствовать в подарке, добавься в группу` };
 }
 export function moscowDate(now = new Date()) {

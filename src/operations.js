@@ -1,4 +1,4 @@
-import { dueEvents, formatEvent, moscowDate, personName, reminderKeyboard } from "./domain.js";
+import { dueEvents, formatEvent, moscowDate, personName, formatShortBirthday, reminderKeyboard } from "./domain.js";
 import { botChatId, isParticipant } from "./annual.js";
 import { fetchStaffRoster, mondaySlot } from "./staff.js";
 import { safeError } from "./telegram.js";
@@ -48,7 +48,7 @@ export class Operations {
       const person = config.members.find(m => m.login === event.login), group = await this.s.get(`group:${event.login}`);
       const date = event.text?.match(/день рождения (.+?)(?:\n|$)/)?.[1] || event.birthday;
       if (!group?.botsReady || group.unavailable) lines.push(`${personName(person)} — ${date} · чат готовится`);
-      if (group?.botsReady && !group.unavailable && group.inviteUrl) buttons.push([{ text: `Добавиться в чат | ${personName(person)} ${date}`, url: group.inviteUrl }]);
+      if (group?.botsReady && !group.unavailable && group.inviteUrl) buttons.push([{ text: `Добавиться в чат | ${personName(person)} ${formatShortBirthday(event.birthday)}`, url: group.inviteUrl }]);
     }
     if (!rows.length) lines.push("В ближайшие 10 дней дней рождения нет.");
     if (pages > 1) buttons.push([...(page ? [{ text: "←", callback_data: `menu:upcoming:${page - 1}` }] : []), ...(page + 1 < pages ? [{ text: "→", callback_data: `menu:upcoming:${page + 1}` }] : [])]);
