@@ -39,6 +39,26 @@ export class BirthdayEngine {
       }
       if (!same(request.headers.get("Authorization"), `Bearer ${this.env.TEST_ADMIN_TOKEN || ""}`) || !this.env.TEST_ADMIN_TOKEN) return json({ error: "Unauthorized" }, 401);
       if (path === "/admin/status" && request.method === "GET") return json(await this.status());
+      if (path === "/admin/reset-owner-test" && request.method === "POST") {
+        const { resetId } = await request.json(), owner = String(this.env.OWNER_TELEGRAM_ID);
+        if (!/^[a-z0-9-]{1,64}$/.test(resetId || "")) return json({ error: "INVALID_RESET" }, 400);
+        const auditKey = `owner-test-reset:${resetId}`, audit = await s.get(auditKey);
+        if (audit?.status === "complete") return json({ ...audit, alreadyReset: true });
+        const config = await s.get("config");
+        if (!config || config.enabled || this.running) return json({ error: "PAUSE_BEFORE_RESET" }, 409);
+        this.running = true;
+        try {
+          const keys = new Set([`subscriber:${owner}`, `user-lifecycle:${owner}`]);
+          for (const prefix of ["delivery:", "owner-notification:", "join-request:"]) {
+            for (const [key, row] of await s.list({ prefix })) if (String(row.userId) === owner) keys.add(key);
+          }
+          const rows = [...keys];
+          for (let i = 0; i < rows.length; i += 100) await s.delete(rows.slice(i, i + 100));
+          const receipt = { status: "complete", userId: owner, cleared: rows.length, groupsPreserved: (await s.list({ prefix: "group:" })).size, at: new Date().toISOString() };
+          await s.put(auditKey, receipt);
+          return json(receipt);
+        } finally { this.running = false; }
+      }
       if (path === "/admin/reset-scenario" && request.method === "POST") {
         const { resetId, deletedChatIds } = await request.json();
         if (!/^[a-z0-9-]{1,64}$/.test(resetId || "") || !Array.isArray(deletedChatIds) || !deletedChatIds.length || deletedChatIds.some(id => !/^\d+$/.test(id)) || new Set(deletedChatIds).size !== deletedChatIds.length) return json({ error: "INVALID_RESET" }, 400);

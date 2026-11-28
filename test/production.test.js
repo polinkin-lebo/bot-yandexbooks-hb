@@ -78,6 +78,17 @@ test("after a reset only Telegram Start opens the subscription gate", async () =
   await f.engine.processUpdate({ message: { text: "/start", chat: { id: 1, type: "private" }, from: { id: 1 } } });
   await f.engine.tick(config); assert.equal(ticks, 1); assert.equal(f.data.get("config").awaitingFirstSubscription, false);
 });
+test("first-time owner test clears only the owner's state and preserves permanent chats and other users", async () => {
+  const f = fixture(); f.data.set("group:test-person", { chatId: "100" }); f.data.set("delivery:test:1", { userId: 1 });
+  f.data.set("subscriber:2", { userId: 2, active: true }); f.data.set("delivery:test:2", { userId: 2 }); f.data.set("user-lifecycle:1", { enabled: true });
+  const request = () => new Request("https://example.test/admin/reset-owner-test", { method: "POST", headers: { Authorization: `Bearer ${f.env.TEST_ADMIN_TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ resetId: "first-time" }) });
+  assert.equal((await f.engine.fetch(request())).status, 409);
+  f.data.get("config").enabled = false;
+  const response = await f.engine.fetch(request()); assert.equal(response.status, 200);
+  assert.equal(f.data.has("subscriber:1"), false); assert.equal(f.data.has("user-lifecycle:1"), false); assert.equal(f.data.has("delivery:test:1"), false);
+  assert.equal(f.data.has("group:test-person"), true); assert.equal(f.data.get("subscriber:2").active, true); assert.equal(f.data.has("delivery:test:2"), true); assert.equal(f.data.has("avatar:test-person"), true);
+  f.data.set("subscriber:1", { active: true }); await f.engine.fetch(request()); assert.equal(f.data.get("subscriber:1").active, true);
+});
 
 test("chat avatar import reads only the matching private asset", async () => {
   const f = fixture(); const fetched = [];
