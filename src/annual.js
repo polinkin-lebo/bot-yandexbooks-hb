@@ -59,9 +59,9 @@ export class AnnualChats {
     if (!error.seconds) await this.e.alert("Не удалось настроить постоянный чат дня рождения. Состояние сохранено, бот повторит настройку автоматически.", `annual-group:${group.login}`);
   }
   async prepare(group) {
-    if (!group.botsPrepared || !group.botAdminLabelsCleared) {
+    if (!group.botsPrepared || !group.botAdminLabelsCleared || !group.ownerCreationHidden) {
       const bots = await this.e.connect(this.e.env, async telegram => { await telegram.owner(); return telegram.prepareGroup(group); });
-      group = { ...group, botsPrepared: true, botAdminLabelsCleared: true, bots, retryAt: null };
+      group = { ...group, botsPrepared: true, botAdminLabelsCleared: true, ownerCreationHidden: true, bots, retryAt: null };
       await this.recordGroup(group);
     }
     if (!group.joinRequestUrl) {
@@ -80,7 +80,7 @@ export class AnnualChats {
       const member = members.get(group.login);
       if (!member || member.staffActive === false || group.unavailable || group.externalOwnerGroup || (group.retryAt || 0) > Date.now()) continue;
       try {
-        if (!group.botsReady || !group.botAdminLabelsCleared) { await this.prepare(group); return true; }
+        if (!group.botsReady || !group.botAdminLabelsCleared || !group.ownerCreationHidden) { await this.prepare(group); return true; }
         const meta = await this.s.get(`avatar-meta:${group.login}`);
         const birthday = due.find(e => e.login === group.login)?.birthday || group.birthday;
         const title = formatEvent(member, birthday).title;

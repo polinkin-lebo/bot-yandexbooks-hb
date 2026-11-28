@@ -108,7 +108,7 @@ function fixture({ group = true, memberStatus = "member" } = {}) {
   const config = { members: [MEMBER], enabled: true, annualEnabled: true, groupStickers: { 10: "ten", 3: "three", 0: "birthday" } };
   data.set("config", config); data.set("subscriber:1", { userId: 1, active: true });
   data.set("avatar:masha", new ArrayBuffer(10)); data.set("avatar-meta:masha", { revision: "current" });
-  if (group) data.set("group:masha", { ...formatEvent(MEMBER, "2026-12-02"), chatId: "100", accessHash: "200", avatarSet: true, avatarRevision: "current", botsPrepared: true, botAdminLabelsCleared: true, botsReady: true, inviteUrl: "https://t.me/+requests", joinRequestUrl: "https://t.me/+requests" });
+  if (group) data.set("group:masha", { ...formatEvent(MEMBER, "2026-12-02"), chatId: "100", accessHash: "200", avatarSet: true, avatarRevision: "current", botsPrepared: true, botAdminLabelsCleared: true, ownerCreationHidden: true, botsReady: true, inviteUrl: "https://t.me/+requests", joinRequestUrl: "https://t.me/+requests" });
   const tick = (today, time = "07:00:00") => engine.annual.tick(config, today, new Date(`${today}T${time}Z`));
   return { engine, data, calls, creations, preparations, tick, config, statuses };
 }

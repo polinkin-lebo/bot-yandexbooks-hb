@@ -18,6 +18,21 @@ export function botSetupMessageIds(messages, chatId, botIds) {
   ).map(m => m.id);
 }
 
+export async function hideCreationForOwner(client, group) {
+  const peer = new Api.InputPeerChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
+  const visible = await client.getMessages(peer, { limit: 2, maxId: 2 });
+  if (!visible.length) return { hidden: true };
+  if (visible.length !== 1 || visible[0].id !== 1 || !(visible[0].action instanceof Api.MessageActionChannelCreate) || !(visible[0].peerId instanceof Api.PeerChannel) || visible[0].peerId.channelId.toString() !== String(group.chatId)) throw new Error("UNEXPECTED_CREATION_MESSAGE");
+  // maxId=1 leaves the creation message visible. The working personal-history
+  // boundary is 2; require that slot to be empty before touching this range.
+  const boundary = await client.getMessages(peer, { ids: [2] });
+  if (boundary.some(m => m?.id === 2 && !(m instanceof Api.MessageEmpty))) throw new Error("UNSAFE_CREATION_HISTORY_BOUNDARY");
+  const channel = new Api.InputChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
+  await client.invoke(new Api.channels.DeleteHistory({ channel, maxId: 2, forEveryone: false }));
+  if ((await client.getMessages(peer, { limit: 2, maxId: 2 })).some(m => m.id === 1)) throw new Error("CREATION_HIDE_UNCONFIRMED");
+  return { hidden: true };
+}
+
 export async function withTelegram(env, run) {
   for (const key of ["TELEGRAM_SESSION", "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "OWNER_TELEGRAM_ID"]) {
     if (!env[key]) throw new Error("MISSING_TELEGRAM_CONFIGURATION");
@@ -95,7 +110,7 @@ export async function withTelegram(env, run) {
           result.push({ username: bot.username, id: bot.id, right: bot.right });
         }
         // Read after both invitations so cleanup is repeatable after a partial setup.
-        // Supergroup creation (message 1) is protected by Telegram and is retained.
+        // Creation cannot be revoked for everyone; hide it only from the owner.
         const peer = new Api.InputPeerChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
         const messages = await client.getMessages(peer, { limit: 100 });
         const setupIds = botSetupMessageIds(messages, group.chatId, bots.map(bot => bot.id));
@@ -104,6 +119,7 @@ export async function withTelegram(env, run) {
           const remaining = await client.getMessages(peer, { ids: setupIds });
           if (botSetupMessageIds(remaining, group.chatId, bots.map(bot => bot.id)).length) throw new Error("BOT_SETUP_CLEANUP_UNCONFIRMED");
         }
+        await hideCreationForOwner(client, group);
         return result;
       },
       async photo(group, bytes, login, progress = async () => {}) {

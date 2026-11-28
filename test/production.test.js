@@ -4,7 +4,7 @@ import { BirthdayEngine } from "../src/engine.js";
 import { BotError } from "../src/bot-api.js";
 import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, START_DESCRIPTION, SUBSCRIBED_TEXT } from "../src/domain.js";
 import { same } from "../src/common.js";
-import { photoChangeMessageIds, botSetupMessageIds } from "../src/telegram.js";
+import { photoChangeMessageIds, botSetupMessageIds, hideCreationForOwner } from "../src/telegram.js";
 import { Api } from "telegram";
 
 test("photo cleanup selects only photo-change service messages from the updated channel", () => {
@@ -459,4 +459,22 @@ test("a clean scenario waits silently for Start and stays healthy without treati
   let response = await heartbeat(); assert.equal(response.status, 200); assert.equal((await response.json()).waitingForStart, true);
   f.data.get("config").awaitingFirstSubscription = false; assert.equal((await heartbeat()).status, 503);
   f.data.get("config").awaitingFirstSubscription = true; f.data.get("config").enabled = false; assert.equal((await heartbeat()).status, 503);
+});
+
+
+test("creation cleanup affects only the owner's history and refuses a boundary containing another message", async () => {
+  const group = { chatId: "100", accessHash: "200" };
+  const creation = { id: 1, peerId: new Api.PeerChannel({ channelId: 100n }), action: new Api.MessageActionChannelCreate({ title: "Чат" }) };
+  const calls = []; let hidden = false, occupied = false;
+  const client = {
+    async getMessages(_, options) { return options.ids ? occupied ? [{ id: 2, message: "Подарок" }] : [] : hidden ? [] : [creation]; },
+    async invoke(request) { calls.push(request); hidden = true; },
+  };
+  await hideCreationForOwner(client, group);
+  assert.equal(calls.length, 1); assert.ok(calls[0] instanceof Api.channels.DeleteHistory);
+  assert.equal(calls[0].maxId, 2); assert.equal(calls[0].forEveryone, false);
+  await hideCreationForOwner(client, group); assert.equal(calls.length, 1);
+  hidden = false; occupied = true;
+  await assert.rejects(hideCreationForOwner(client, group), /UNSAFE_CREATION_HISTORY_BOUNDARY/);
+  assert.equal(calls.length, 1);
 });
