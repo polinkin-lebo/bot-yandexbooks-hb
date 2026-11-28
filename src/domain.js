@@ -1,9 +1,6 @@
-export const START_TEXT = "Привет, это бот дней рождения в команде Яндекс Книг 😎\n\nОн будет отправлять тебе напоминания о днях рождения коллег за 10 дней до их начала\n\nБот тебя никуда автоматически не добавляет, он лишь напомнит, что скоро день рождения и предложит присоединиться в чат. Решение об участии в поздравлении конкретного коллеги ты будешь принимать самостоятельно";
-// Telegram's pre-start description accepts plain text, without custom-emoji entities.
-export const START_DESCRIPTION = START_TEXT.replace(" 😎", "");
-export const START_ENTITIES = [{ type: "custom_emoji", offset: START_TEXT.indexOf("😎"), length: "😎".length, custom_emoji_id: "5465489799924197136" }];
+export const START_TEXT = "Нажми «Старт», и я буду отправлять тебе напоминания о днях рождения коллег за 10 дней до их начала\n\nБот не будет тебя никуда автоматически добавлять, он лишь напомнит, что скоро день рождения и предложит присоединиться в чат.\n\nРешение об участии в поздравлении конкретного коллеги ты будешь принимать самостоятельно";
+export const START_DESCRIPTION = START_TEXT;
 export const SUBSCRIBED_TEXT = "Бот запущен! Пришлю тебе уведомление за 10 дней до дня рождения твоего коллеги";
-export const START_KEYBOARD = [[{ text: "Старт", callback_data: "subscribe" }, { text: "Нет, спасибо", callback_data: "unsubscribe" }]];
 const MONTHS = ["", "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
 const SHORT = ["", "янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 export const personName = member => member.displayName.trim().replace(/^Сережа(?=\s|$)/u, "Серёжа");

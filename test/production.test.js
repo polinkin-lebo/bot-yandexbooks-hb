@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { BirthdayEngine } from "../src/engine.js";
 import { BotError } from "../src/bot-api.js";
-import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, START_DESCRIPTION, START_ENTITIES, START_KEYBOARD, SUBSCRIBED_TEXT } from "../src/domain.js";
+import { dueEvents, formatEvent, telegramUsername, moscowDate, START_TEXT, START_DESCRIPTION, SUBSCRIBED_TEXT } from "../src/domain.js";
 import { same } from "../src/common.js";
 import { photoChangeMessageIds, botSetupMessageIds } from "../src/telegram.js";
 import { Api } from "telegram";
@@ -106,16 +106,13 @@ test("Telegram Start subscribes immediately and sends one balloon without a seco
   assert.equal(f.calls.some(c => c.text === START_TEXT), false);
   assert.equal(f.data.get("subscriber:2").active, true);
 });
-test("welcome preserves the requested three paragraphs and the branded animated sunglasses emoji", () => {
+test("central description preserves the requested three paragraphs", () => {
   assert.deepEqual(START_TEXT.split("\n\n"), [
-    "Привет, это бот дней рождения в команде Яндекс Книг 😎",
-    "Он будет отправлять тебе напоминания о днях рождения коллег за 10 дней до их начала",
-    "Бот тебя никуда автоматически не добавляет, он лишь напомнит, что скоро день рождения и предложит присоединиться в чат. Решение об участии в поздравлении конкретного коллеги ты будешь принимать самостоятельно",
+    "Нажми «Старт», и я буду отправлять тебе напоминания о днях рождения коллег за 10 дней до их начала",
+    "Бот не будет тебя никуда автоматически добавлять, он лишь напомнит, что скоро день рождения и предложит присоединиться в чат.",
+    "Решение об участии в поздравлении конкретного коллеги ты будешь принимать самостоятельно",
   ]);
-  const emoji = START_ENTITIES[0];
-  assert.equal(START_TEXT.slice(emoji.offset, emoji.offset + emoji.length), "😎");
-  assert.equal(emoji.custom_emoji_id, "5465489799924197136");
-  assert.equal(START_KEYBOARD[0][0].text, "Старт");
+  assert.equal(START_DESCRIPTION, START_TEXT);
   assert.doesNotMatch(START_DESCRIPTION, /😎/);
   assert.equal(START_DESCRIPTION.split("\n\n").length, 3);
 });
