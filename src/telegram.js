@@ -20,6 +20,9 @@ export function botSetupMessageIds(messages, chatId, botIds) {
 
 export async function hideCreationForOwner(client, group) {
   const peer = new Api.InputPeerChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
+  const channel = new Api.InputChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
+  const full = await client.invoke(new Api.channels.GetFullChannel({ channel }));
+  if ((full.fullChat.availableMinId || 0) >= 2) return { hidden: true };
   const visible = await client.getMessages(peer, { limit: 2, maxId: 2 });
   if (!visible.length) return { hidden: true };
   if (visible.length !== 1 || visible[0].id !== 1 || !(visible[0].action instanceof Api.MessageActionChannelCreate) || !(visible[0].peerId instanceof Api.PeerChannel) || visible[0].peerId.channelId.toString() !== String(group.chatId)) throw new Error("UNEXPECTED_CREATION_MESSAGE");
@@ -27,9 +30,11 @@ export async function hideCreationForOwner(client, group) {
   // boundary is 2; require that slot to be empty before touching this range.
   const boundary = await client.getMessages(peer, { ids: [2] });
   if (boundary.some(m => m?.id === 2 && !(m instanceof Api.MessageEmpty))) throw new Error("UNSAFE_CREATION_HISTORY_BOUNDARY");
-  const channel = new Api.InputChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
   await client.invoke(new Api.channels.DeleteHistory({ channel, maxId: 2, forEveryone: false }));
-  if ((await client.getMessages(peer, { limit: 2, maxId: 2 })).some(m => m.id === 1)) throw new Error("CREATION_HIDE_UNCONFIRMED");
+  // Explicit reads below the cleared boundary can still return message 1.
+  // Telegram's personal availableMinId is the authoritative visibility marker.
+  const after = await client.invoke(new Api.channels.GetFullChannel({ channel }));
+  if ((after.fullChat.availableMinId || 0) < 2) throw new Error("CREATION_HIDE_UNCONFIRMED");
   return { hidden: true };
 }
 
@@ -119,9 +124,9 @@ export async function withTelegram(env, run) {
           const remaining = await client.getMessages(peer, { ids: setupIds });
           if (botSetupMessageIds(remaining, group.chatId, bots.map(bot => bot.id)).length) throw new Error("BOT_SETUP_CLEANUP_UNCONFIRMED");
         }
-        await hideCreationForOwner(client, group);
         return result;
       },
+      async hideCreation(group) { return hideCreationForOwner(client, group); },
       async photo(group, bytes, login, progress = async () => {}) {
         const buffer = Buffer.from(bytes);
         // Upload over the already authenticated sender. GramJS uploadFile opens

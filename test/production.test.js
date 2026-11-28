@@ -467,8 +467,12 @@ test("creation cleanup affects only the owner's history and refuses a boundary c
   const creation = { id: 1, peerId: new Api.PeerChannel({ channelId: 100n }), action: new Api.MessageActionChannelCreate({ title: "Чат" }) };
   const calls = []; let hidden = false, occupied = false;
   const client = {
-    async getMessages(_, options) { return options.ids ? occupied ? [{ id: 2, message: "Подарок" }] : [] : hidden ? [] : [creation]; },
-    async invoke(request) { calls.push(request); hidden = true; },
+    // Targeted historic reads can still return creation after a personal clear.
+    async getMessages(_, options) { return options.ids ? occupied ? [{ id: 2, message: "Подарок" }] : [] : [creation]; },
+    async invoke(request) {
+      if (request instanceof Api.channels.GetFullChannel) return { fullChat: { availableMinId: hidden ? 2 : undefined } };
+      calls.push(request); hidden = true;
+    },
   };
   await hideCreationForOwner(client, group);
   assert.equal(calls.length, 1); assert.ok(calls[0] instanceof Api.channels.DeleteHistory);

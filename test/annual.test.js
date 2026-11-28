@@ -90,7 +90,7 @@ function fixture({ group = true, memberStatus = "member" } = {}) {
     async owner() {}, async create(title) { creations.push(title); return { chatId: "100", accessHash: "200" }; },
     async photo() { return { photoId: "500" }; }, async invite() { return "https://t.me/+legacy"; }, async clearAbout() {},
     async prepareGroup(g) { preparations.push(g.chatId); return [{ username: "TashaNaturalBot" }, { username: "yandexbooks_hb_bot" }]; },
-    async rename() {},
+    async rename() {}, async hideCreation() {},
   };
   const engine = new BirthdayEngine({ storage }, env, async (_, run) => run(telegram));
   const statuses = new Map([[1, memberStatus]]);
@@ -110,7 +110,7 @@ function fixture({ group = true, memberStatus = "member" } = {}) {
   data.set("avatar:masha", new ArrayBuffer(10)); data.set("avatar-meta:masha", { revision: "current" });
   if (group) data.set("group:masha", { ...formatEvent(MEMBER, "2026-12-02"), chatId: "100", accessHash: "200", avatarSet: true, avatarRevision: "current", botsPrepared: true, botAdminLabelsCleared: true, ownerCreationHidden: true, botsReady: true, inviteUrl: "https://t.me/+requests", joinRequestUrl: "https://t.me/+requests" });
   const tick = (today, time = "07:00:00") => engine.annual.tick(config, today, new Date(`${today}T${time}Z`));
-  return { engine, data, calls, creations, preparations, tick, config, statuses };
+  return { engine, data, calls, creations, preparations, tick, config, statuses, telegram };
 }
 
 test("next-year event uses the same permanent group and never creates a second chat", async () => {
@@ -290,4 +290,18 @@ test("a group text retry never resends the first portrait", async () => {
   await f.tick("2026-11-22");
   assert.equal(f.calls.filter(c => c.method === "portrait" && c.userId === -100100).length, 1);
   assert.equal(f.data.get("group-reminder:masha:2026:10:text").status, "sent");
+});
+
+
+test("a failed personal cleanup never blocks group reminders or private invitations", async () => {
+  const f = fixture({ memberStatus: "left" }); portraits(f); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {};
+  const group = f.data.get("group:masha"); group.botsReady = false; group.botsPrepared = false; group.ownerCreationHidden = false;
+  f.telegram.hideCreation = async () => { throw Error("CREATION_HIDE_UNCONFIRMED"); };
+  await f.tick("2026-11-28"); await f.tick("2026-11-28");
+  assert.equal(f.data.get("group:masha").botsReady, true);
+  assert.equal(f.data.get("group:masha").ownerCreationHidden, false);
+  assert.ok(f.data.get("group:masha").ownerCreationHideRetryAt);
+  assert.equal(f.data.get("delivery:masha:2026:1").status, "sent");
+  assert.equal(f.data.get("group-reminder:masha:2026:10:text").status, "sent");
+  assert.equal(f.calls.filter(c => c.userId === 1 && c.method === "sendMessage").length, 1);
 });

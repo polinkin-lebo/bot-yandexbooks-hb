@@ -59,9 +59,9 @@ export class AnnualChats {
     if (!error.seconds) await this.e.alert("Не удалось настроить постоянный чат дня рождения. Состояние сохранено, бот повторит настройку автоматически.", `annual-group:${group.login}`);
   }
   async prepare(group) {
-    if (!group.botsPrepared || !group.botAdminLabelsCleared || !group.ownerCreationHidden) {
+    if (!group.botsPrepared || !group.botAdminLabelsCleared) {
       const bots = await this.e.connect(this.e.env, async telegram => { await telegram.owner(); return telegram.prepareGroup(group); });
-      group = { ...group, botsPrepared: true, botAdminLabelsCleared: true, ownerCreationHidden: true, bots, retryAt: null };
+      group = { ...group, botsPrepared: true, botAdminLabelsCleared: true, bots, retryAt: null };
       await this.recordGroup(group);
     }
     if (!group.joinRequestUrl) {
@@ -71,7 +71,19 @@ export class AnnualChats {
     group = { ...group, botsReady: true, retryAt: null };
     await this.recordGroup(group);
     await this.s.put("annual-error", null);
+    await this.e.wake(5000);
     return group;
+  }
+  async hideCreation(group) {
+    try {
+      await this.e.connect(this.e.env, async telegram => { await telegram.owner(); await telegram.hideCreation(group); });
+      await this.recordGroup({ ...group, ownerCreationHidden: true, ownerCreationHideError: null, ownerCreationHideRetryAt: null });
+      await this.e.wake(5000);
+    } catch (error) {
+      if (error.seconds) await this.s.put("flood-until", Date.now() + (error.seconds + 2) * 1000);
+      await this.recordGroup({ ...group, ownerCreationHideRetryAt: Date.now() + (error.seconds || 60) * 1000, ownerCreationHideError: safeError(error, this.e.env) });
+      await this.e.alert("Сообщение о создании чата пока не удалось скрыть. Напоминания и приглашения продолжают работать; очистка будет повторена отдельно.", `creation-hide:${group.login}`);
+    }
   }
   async syncGroups(config, due) {
     if (Date.now() < (await this.s.get("flood-until") || 0)) return false;
@@ -80,7 +92,8 @@ export class AnnualChats {
       const member = members.get(group.login);
       if (!member || member.staffActive === false || group.unavailable || group.externalOwnerGroup || (group.retryAt || 0) > Date.now()) continue;
       try {
-        if (!group.botsReady || !group.botAdminLabelsCleared || !group.ownerCreationHidden) { await this.prepare(group); return true; }
+        if (!group.botsReady || !group.botAdminLabelsCleared) { await this.prepare(group); return true; }
+        if (!group.ownerCreationHidden && (group.ownerCreationHideRetryAt || 0) <= Date.now()) { await this.hideCreation(group); return true; }
         const meta = await this.s.get(`avatar-meta:${group.login}`);
         const birthday = due.find(e => e.login === group.login)?.birthday || group.birthday;
         const title = formatEvent(member, birthday).title;
@@ -119,6 +132,7 @@ export class AnnualChats {
         try {
           event = await this.e.ensureGroup(event);
           await this.recordGroup({ ...event, botsReady: false });
+          await this.e.wake(5000);
         } catch (error) {
           if (error.seconds) await this.s.put("flood-until", Date.now() + (error.seconds + 2) * 1000);
           await this.s.put("annual-error", { event: event.key, at: new Date().toISOString(), ...safeError(error, this.e.env) });
