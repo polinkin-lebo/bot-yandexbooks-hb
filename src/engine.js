@@ -52,6 +52,15 @@ export class BirthdayEngine {
         if (body.staffBaseline) await this.ops.applyRoster(body.staffBaseline, mondaySlot(), true);
         await this.wake(); return json({ enabled: true, coordinatorResolved: true, staffAccessConfigured: Boolean(this.env.STAFF_MCP_TOKEN) });
       }
+      if (path === "/admin/staff-snapshot" && request.method === "POST") {
+        const config = await s.get("config"), body = await request.json();
+        const age = Date.now() - Date.parse(body.fetchedAt);
+        if (!config || body.branch !== config.staffBranch || !Array.isArray(body.people) || !Number.isInteger(body.total) || body.total !== body.people.length || !Number.isFinite(age) || age < -300000 || age > 3600000) return json({ error: "INVALID_STAFF_SNAPSHOT" }, 400);
+        const result = await this.ops.applyRoster(body.people, mondaySlot());
+        await s.put("staff-sync", { ...await s.get("staff-sync"), source: "manual", fetchedAt: body.fetchedAt });
+        await this.wake();
+        return json({ ...result, checkedAt: (await s.get("staff-sync")).lastSuccessAt });
+      }
       if (path === "/admin/staff-sync" && request.method === "POST") {
         await s.put("staff-sync", { ...await s.get("staff-sync"), slot: null, retryAt: 0 }); await this.ops.weekly(await s.get("config")); return json(await s.get("staff-sync"));
       }

@@ -495,3 +495,13 @@ test("a fresh heartbeat is unhealthy when delivery remains stuck", async t => {
   const response=await f.engine.fetch(request());
   assert.equal(response.status,503); assert.equal((await response.json()).deliveryProblems,1);
 });
+test("manual Staff snapshot validates branch, freshness and completeness before applying",async()=>{
+ const f=fixture(); f.data.get('config').staffBranch='test-branch'; let applied=0;
+ f.engine.ops.applyRoster=async()=>{applied++;await f.engine.ctx.storage.put('staff-sync',{lastSuccessAt:new Date().toISOString()});return{count:1,added:0,removed:0};};
+ const body={branch:'test-branch',fetchedAt:new Date().toISOString(),total:1,people:[{login:'person'}]};
+ const request=x=>new Request('https://internal/admin/staff-snapshot',{method:'POST',headers:{Authorization:`Bearer ${f.env.TEST_ADMIN_TOKEN}`,'Content-Type':'application/json'},body:JSON.stringify(x)});
+ for(const invalid of [{...body,branch:'other'},{...body,total:2},{...body,fetchedAt:'2000-01-01'}])assert.equal((await f.engine.fetch(request(invalid))).status,400);
+ assert.equal(applied,0);
+ assert.equal((await f.engine.fetch(request(body))).status,200);assert.equal(applied,1);
+ assert.equal(f.data.get('staff-sync').source,'manual');
+});
