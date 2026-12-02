@@ -271,13 +271,16 @@ test("inactive Staff colleagues receive neither invitations nor new birthday gro
   assert.equal(f.data.has("event:former:2026"), false);
 });
 
-test("the first group announcement uses its portrait while later three-day and birthday images stay unchanged", async () => {
+test("the first announcement and birthday use the portrait, while the three-day reminder keeps its number", async () => {
   const f = fixture(); portraits(f); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {};
   await f.tick("2026-11-22"); await f.tick("2026-11-22");
   await f.tick("2026-11-29"); await f.tick("2026-12-02");
+  await f.tick("2026-12-02"); // A repeated scheduler tick cannot resend the birthday portrait.
   assert.equal(f.calls.filter(c => c.method === "portrait" && c.userId === -100100).length, 1);
-  assert.deepEqual(f.calls.filter(c => c.method === "sendSticker" && c.params.chat_id === -100100).map(c => c.params.sticker), ["three", "birthday"]);
+  assert.deepEqual(f.calls.filter(c => c.method === "sendSticker" && c.params.chat_id === -100100).map(c => c.params.sticker), ["three", "cached-portrait"]);
   assert.equal(f.data.get("group-reminder:masha:2026:10:sticker").imageKind, "portrait");
+  assert.equal(f.data.get("group-reminder:masha:2026:0:sticker").imageKind, "portrait");
+  assert.match(f.calls.find(c => c.method === "sendMessage" && c.userId === -100100 && c.text.startsWith("Ура!")).text, /именинницу/);
 });
 test("a group text retry never resends the first portrait", async () => {
   const f = fixture(); portraits(f); f.config.featuresEnabled = true; f.engine.ops.checkGroups = async () => {};

@@ -196,7 +196,7 @@ export class AnnualChats {
     const earlierAnnouncement = [...(await this.s.list({ prefix: `group-reminder:${event.key}:` })).entries()].some(([key, row]) =>
       !key.startsWith(`${root}:`) && row?.status === "sent" && (!row.chatId || String(row.chatId) === String(group.chatId))
     );
-    const usePortrait = config.featuresEnabled && (days === 10 || !earlierAnnouncement);
+    const usePortrait = config.featuresEnabled && (days === 10 || days === 0 || !earlierAnnouncement);
     for (const part of ["sticker", "text"]) {
       const key = `${root}:${part}`, old = await this.s.get(key);
       if (old?.status === "sent") continue;
