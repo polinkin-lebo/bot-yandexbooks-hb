@@ -38,6 +38,13 @@ export async function hideCreationForOwner(client, group) {
   return { hidden: true };
 }
 
+export function inviteRestriction(invite) {
+  if (invite.revoked) return "revoked";
+  if (invite.usageLimit > 0) return "member-limit";
+  if (invite.expireDate > 0) return "expiry-date";
+  return null;
+}
+
 export async function withTelegram(env, run) {
   for (const key of ["TELEGRAM_SESSION", "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "OWNER_TELEGRAM_ID"]) {
     if (!env[key]) throw new Error("MISSING_TELEGRAM_CONFIGURATION");
@@ -62,6 +69,21 @@ export async function withTelegram(env, run) {
         const me = await client.getMe();
         if (me.bot || me.id.toString() !== String(env.OWNER_TELEGRAM_ID)) throw new Error("OWNER_MISMATCH");
         return { id: me.id.toString() };
+      },
+      async checkInvite(group) {
+        const hash = /^https:\/\/t\.me\/\+([A-Za-z0-9_-]+)$/.exec(group.inviteUrl || "")?.[1];
+        if (!hash) return { valid: false, reason: "invalid-url" };
+        try {
+          const checked = await client.invoke(new Api.messages.CheckChatInvite({ hash }));
+          if (checked.chat && checked.chat.id.toString() !== String(group.chatId)) return { valid: false, reason: "wrong-chat" };
+          const peer = new Api.InputPeerChannel({ channelId: BigInt(group.chatId), accessHash: BigInt(group.accessHash) });
+          const exported = await client.invoke(new Api.messages.GetExportedChatInvite({ peer, link: group.inviteUrl }));
+          const reason = inviteRestriction(exported.invite);
+          return { valid: !reason, reason };
+        } catch (error) {
+          if (/INVITE_HASH_(EXPIRED|INVALID|EMPTY)|INVITE_REVOKED/.test(error.errorMessage || "")) return { valid: false, reason: "expired-or-invalid" };
+          throw error;
+        }
       },
       async resolveUsername(username) {
         const user = await client.getEntity(username);

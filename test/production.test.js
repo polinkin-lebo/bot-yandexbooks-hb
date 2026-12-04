@@ -519,3 +519,11 @@ test("manual invite refresh updates event and old invitation buttons on the same
  assert.equal(f.data.get('group:'+MEMBER.login).chatId,'100');
  assert.equal(f.data.get('delivery:'+event.key+':1').keyboard[0][0].url,'https://t.me/+new');
 });
+test("permanent invitation validation rejects usage limits and expiry even before exhaustion",async()=>{
+ const {inviteRestriction}=await import('../src/telegram.js');
+ assert.equal(inviteRestriction({usageLimit:1,usage:0}),'member-limit');
+ assert.equal(inviteRestriction({usageLimit:1,usage:1}),'member-limit');
+ assert.equal(inviteRestriction({expireDate:9999999999}),'expiry-date');
+ assert.equal(inviteRestriction({revoked:true}),'revoked');
+ assert.equal(inviteRestriction({usage:20}),null);
+});

@@ -140,7 +140,7 @@ export class Operations {
   async checkGroups(config) {
     if (!config.featuresEnabled) return;
     const groups = [...(await this.s.list({ prefix: "group:" })).values()];
-    const group = groups.find(g => g.botsReady && !g.unavailable && (!g.checkedAt || Date.now() - Date.parse(g.checkedAt) >= 86400000));
+    const group = groups.find(g => g.botsReady && !g.unavailable && (g.linkCheckRetryAt || 0) <= Date.now() && (!g.checkedAt || Date.now() - Date.parse(g.checkedAt) >= 86400000));
     if (!group) return;
     try {
       const me = await this.e.bot.call("getChatMember", { chat_id: botChatId(group), user_id: Number(this.e.env.BOT_TOKEN.split(":")[0]) });
@@ -149,6 +149,8 @@ export class Operations {
       if (chat.id !== botChatId(group)) throw Error("GROUP_ID_MISMATCH");
       let next = group;
       try {
+        const actual = await this.e.connect(this.e.env, async telegram => { await telegram.owner(); return telegram.checkInvite(group); });
+        if (!actual.valid) throw Object.assign(Error(actual.reason), { code: 400, description: "INVITE_HASH_INVALID" });
         await this.e.bot.call("editChatInviteLink", { chat_id: botChatId(group), invite_link: group.inviteUrl, name: `др ${group.login}`.slice(0, 32), creates_join_request: true });
       } catch (error) {
         if (error.code !== 400 || !/INVITE_HASH|invite link.*(invalid|revoked|expired)|INVITE_REVOKED/i.test(error.description || "")) throw error;
@@ -159,7 +161,12 @@ export class Operations {
       }
       await this.s.put(`group:${group.login}`, { ...next, checkedAt: new Date().toISOString() });
     } catch (error) {
-      if (![400, 403].includes(error.code)) return;
+      if (![400, 403].includes(error.code)) {
+        await this.s.put(`group:${group.login}`, { ...group, linkCheckRetryAt: Date.now() + (error.seconds || 3600) * 1000 });
+        if (error.seconds) await this.s.put("flood-until", Date.now() + (error.seconds + 2) * 1000);
+        await this.e.alert("Не удалось проверить ссылку одного из чатов через Telegram. Повторю проверку автоматически; сохранённое приглашение пока не меняю.", `link-check:${group.login}`);
+        return;
+      }
       await this.s.put(`group:${group.login}`, { ...group, unavailable: true, healthError: safeError(error, this.e.env), checkedAt: new Date().toISOString() });
       await this.e.bot.send(this.e.env.OWNER_TELEGRAM_ID, `Чат «${group.title}» недоступен боту: группа удалена или у бота нет нужных прав. Верни бота и права либо создай чат заново.`, [[{ text: "Проверить ещё раз", callback_data: `check:${group.login}:${group.chatId}` }], [{ text: "Создать заново", callback_data: `restore:${group.login}:${group.chatId}` }]]);
     }

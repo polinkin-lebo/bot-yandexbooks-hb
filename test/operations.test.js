@@ -30,6 +30,7 @@ function fixture() {
   const data = new Map(), calls = [];
   const storage = { async get(k) { return structuredClone(data.get(k)); }, async put(k, v) { data.set(k, structuredClone(v)); }, async delete(k) { data.delete(k); }, async list({ prefix }) { return new Map([...data].filter(([k]) => k.startsWith(prefix))); } };
   const engine = { ctx: { storage }, env: { OWNER_TELEGRAM_ID: "99", BOT_TOKEN: "123:test" }, bot: { async send(id, text, keyboard) { calls.push({ id, text, keyboard }); }, async call() {} }, lifecycle: { async flush() {} }, async alert() {}, async wake() {} };
+  engine.connect = async (_, run) => run({ async owner() {}, async checkInvite() { return { valid: true }; } });
   const member = { login: "masha", displayName: "Маша Примерова", birthday: "12-02", telegramUsername: "masha", telegramUserId: "1", staffActive: true };
   data.set("config", { featuresEnabled: true, ownerLogin: "owner", members: [member, { login: "old", displayName: "Дима", staffActive: true, telegramUserId: "2" }, { login: "keep", displayName: "Саша", staffActive: true }, { login: "keep2", displayName: "Женя", staffActive: true }] });
   return { ops: new Operations(engine), engine, data, calls, member };
@@ -143,4 +144,26 @@ test("daily invitation check preserves join-request admission",async()=>{
  };
  await f.ops.checkGroups(f.data.get('config'));
  assert.equal(edited.creates_join_request,true);
+});
+test("real Telegram check repairs an exhausted link even when Bot API would report success",async()=>{
+ const f=fixture();f.data.set('group:masha',{login:'masha',chatId:'100',botsReady:true,inviteUrl:'https://t.me/+exhausted'});
+ f.engine.annual={async recordGroup(g){f.data.set('group:masha',g);}};
+ f.engine.connect=async(_,run)=>run({async owner(){},async checkInvite(){return{valid:false,reason:'member-limit'};}});
+ f.engine.bot.call=async(method,params)=>{
+  if(method==='getChatMember')return{status:'administrator',can_invite_users:true};
+  if(method==='getChat')return{id:-100100};
+  if(method==='createChatInviteLink'){assert.equal(params.member_limit,undefined);assert.equal(params.expire_date,undefined);assert.equal(params.creates_join_request,true);return{invite_link:'https://t.me/+unlimited'};}
+  if(method==='editChatInviteLink')throw Error('An exhausted link should be replaced before editing');
+ };
+ await f.ops.checkGroups(f.data.get('config'));
+ assert.equal(f.data.get('group:masha').inviteUrl,'https://t.me/+unlimited');
+});
+test("a transient real-link check failure never rotates an invitation or marks the chat unavailable",async()=>{
+ const f=fixture();f.data.set('group:masha',{login:'masha',chatId:'100',botsReady:true,inviteUrl:'https://t.me/+current'});
+ f.engine.connect=async()=>{throw Error('timeout');};
+ f.engine.bot.call=async method=>method==='getChatMember'?{status:'administrator',can_invite_users:true}:{id:-100100};
+ await f.ops.checkGroups(f.data.get('config'));
+ assert.equal(f.data.get('group:masha').inviteUrl,'https://t.me/+current');
+ assert.equal(f.data.get('group:masha').unavailable,undefined);
+ assert.ok(f.data.get('group:masha').linkCheckRetryAt>Date.now());
 });
