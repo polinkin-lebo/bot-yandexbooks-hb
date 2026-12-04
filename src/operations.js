@@ -137,6 +137,15 @@ export class Operations {
     await this.e.lifecycle.flush();
     return { count: people.length, added: added.length, removed: removed.length };
   }
+  async notifyInvite(group, outcome, newUrl) {
+    const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${group.chatId}:${group.inviteUrl}`)))].map(b => b.toString(16).padStart(2, "0")).join("");
+    const key = `owner-notification:invite:${digest}:${outcome}`;
+    if (!(await this.s.get(key))) await this.s.put(key, {
+      status: "queued", at: new Date().toISOString(),
+      text: `Обнаружена проблема со ссылкой в чат «${group.title}».\n\n${outcome === "repaired" ? `Создана новая ссылка без срока действия и лимита участников:\n${newUrl}\n\nОбновляю кнопки в ранее отправленных приглашениях бота.` : "Автоматически восстановить ссылку пока не удалось. Повторю попытку и сообщу, когда ссылка будет заменена."}`
+    });
+    await this.e.lifecycle.flush();
+  }
   async checkGroups(config) {
     if (!config.featuresEnabled) return;
     const groups = [...(await this.s.list({ prefix: "group:" })).values()];
@@ -154,10 +163,18 @@ export class Operations {
         await this.e.bot.call("editChatInviteLink", { chat_id: botChatId(group), invite_link: group.inviteUrl, name: `др ${group.login}`.slice(0, 32), creates_join_request: true });
       } catch (error) {
         if (error.code !== 400 || !/INVITE_HASH|invite link.*(invalid|revoked|expired)|INVITE_REVOKED/i.test(error.description || "")) throw error;
-        const link = await this.e.bot.call("createChatInviteLink", { chat_id: botChatId(group), creates_join_request: true, name: `др ${group.login}`.slice(0, 32) });
-        next = { ...group, inviteUrl: link.invite_link, joinRequestUrl: link.invite_link };
-        await this.e.annual.recordGroup(next);
-        await this.e.alert(`Ссылка в чат «${group.title}» восстановлена. Обновляю прежние приглашения.`, `invite-repaired:${group.login}`);
+        try {
+          const link = await this.e.bot.call("createChatInviteLink", { chat_id: botChatId(group), creates_join_request: true, name: `др ${group.login}`.slice(0, 32) });
+          if (!link.invite_link || link.is_revoked) throw Error("INVALID_NEW_INVITE");
+          next = { ...group, inviteUrl: link.invite_link, joinRequestUrl: link.invite_link };
+          await this.e.annual.recordGroup(next);
+        } catch (repairError) {
+          await this.s.put(`group:${group.login}`, { ...group, linkCheckRetryAt: Date.now() + (repairError.retryAfter || repairError.seconds || 3600) * 1000, linkRepairError: safeError(repairError, this.e.env) });
+          if (repairError.seconds) await this.s.put("flood-until", Date.now() + (repairError.seconds + 2) * 1000);
+          await this.notifyInvite(group, "failed");
+          return;
+        }
+        await this.notifyInvite(group, "repaired", next.inviteUrl);
       }
       await this.s.put(`group:${group.login}`, { ...next, checkedAt: new Date().toISOString() });
     } catch (error) {

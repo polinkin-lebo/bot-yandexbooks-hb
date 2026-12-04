@@ -167,3 +167,29 @@ test("a transient real-link check failure never rotates an invitation or marks t
  assert.equal(f.data.get('group:masha').unavailable,undefined);
  assert.ok(f.data.get('group:masha').linkCheckRetryAt>Date.now());
 });
+test("owner gets one queued incident notification with the chat and replacement link",async()=>{
+ const f=fixture(),g={login:'masha',chatId:'100',title:'др Маша | 2 дек',inviteUrl:'https://t.me/+old'};
+ await f.ops.notifyInvite(g,'repaired','https://t.me/+new');await f.ops.notifyInvite(g,'repaired','https://t.me/+new');
+ const notices=[...f.data.entries()].filter(([k])=>k.startsWith('owner-notification:invite:'));
+ assert.equal(notices.length,1);assert.equal(notices[0][1].status,'queued');
+ assert.match(notices[0][1].text,/др Маша/);assert.match(notices[0][1].text,/https:\/\/t.me\/\+new/);
+});
+test("failed link repair notifies the owner and later recovery has its own notice",async()=>{
+ const f=fixture(),g={login:'masha',chatId:'100',title:'др Маша | 2 дек',botsReady:true,inviteUrl:'https://t.me/+old'};
+ f.data.set('group:masha',g);f.engine.connect=async(_,run)=>run({async owner(){},async checkInvite(){return{valid:false};}});
+ f.engine.annual={async recordGroup(next){f.data.set('group:masha',next);}};
+ let fail=true;
+ f.engine.bot.call=async method=>{
+  if(method==='getChatMember')return{status:'administrator',can_invite_users:true};
+  if(method==='getChat')return{id:-100100};
+  if(method==='createChatInviteLink'){if(fail)throw Error('timeout');return{invite_link:'https://t.me/+new'};}
+ };
+ await f.ops.checkGroups(f.data.get('config'));
+ let notices=[...f.data.values()].filter(r=>r?.text?.includes('Обнаружена проблема со ссылкой'));
+ assert.equal(notices.length,1);assert.match(notices[0].text,/пока не удалось/);
+ assert.equal(f.data.get('group:masha').unavailable,undefined);
+ fail=false;f.data.get('group:masha').linkCheckRetryAt=0;
+ await f.ops.checkGroups(f.data.get('config'));
+ notices=[...f.data.values()].filter(r=>r?.text?.includes('Обнаружена проблема со ссылкой'));
+ assert.equal(notices.length,2);assert.equal(f.data.get('group:masha').inviteUrl,'https://t.me/+new');
+});

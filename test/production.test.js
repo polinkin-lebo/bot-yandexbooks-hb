@@ -527,3 +527,12 @@ test("permanent invitation validation rejects usage limits and expiry even befor
  assert.equal(inviteRestriction({revoked:true}),'revoked');
  assert.equal(inviteRestriction({usage:20}),null);
 });
+test("invitation incidents are delivered only to the configured owner and not repeated",async()=>{
+ const f=fixture();
+ const group={chatId:'100',title:'др Маша | 2 дек',inviteUrl:'https://t.me/+old'};
+ await f.engine.ops.notifyInvite(group,'repaired','https://t.me/+new');
+ await f.engine.ops.notifyInvite(group,'repaired','https://t.me/+new');
+ assert.equal(f.calls.filter(c=>c.text?.includes('Обнаружена проблема со ссылкой')).length,1);
+ assert.equal(String(f.calls[0].id),String(f.env.OWNER_TELEGRAM_ID));
+ assert.equal([...f.data.entries()].find(([k])=>k.startsWith('owner-notification:invite:'))[1].status,'sent');
+});
