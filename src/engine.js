@@ -52,6 +52,17 @@ export class BirthdayEngine {
         if (body.staffBaseline) await this.ops.applyRoster(body.staffBaseline, mondaySlot(), true);
         await this.wake(); return json({ enabled: true, coordinatorResolved: true, staffAccessConfigured: Boolean(this.env.STAFF_MCP_TOKEN) });
       }
+      if (path === "/admin/refresh-invite" && request.method === "POST") {
+        const { login, chatId } = await request.json();
+        const group = await s.get(`group:${login}`);
+        if (!group || String(group.chatId) !== String(chatId) || !group.botsReady || group.unavailable) return json({ error: "GROUP_MISMATCH" }, 409);
+        const link = await this.bot.call("createChatInviteLink", { chat_id: Number(`-100${group.chatId}`), creates_join_request: true, name: `др ${group.login}`.slice(0,32) });
+        if (!link.invite_link || link.is_revoked) throw Error("INVALID_NEW_INVITE");
+        await this.annual.recordGroup({ ...group, inviteUrl: link.invite_link, joinRequestUrl: link.invite_link, checkedAt: null });
+        await this.syncPresentation(await s.get("config"), { skipAccount: true });
+        await this.wake();
+        return json({ inviteUrl: link.invite_link });
+      }
       if (path === "/admin/staff-snapshot" && request.method === "POST") {
         const config = await s.get("config"), body = await request.json();
         const age = Date.now() - Date.parse(body.fetchedAt);

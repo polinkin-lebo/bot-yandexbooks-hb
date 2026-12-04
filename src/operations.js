@@ -149,7 +149,7 @@ export class Operations {
       if (chat.id !== botChatId(group)) throw Error("GROUP_ID_MISMATCH");
       let next = group;
       try {
-        await this.e.bot.call("editChatInviteLink", { chat_id: botChatId(group), invite_link: group.inviteUrl, name: `др ${group.login}`.slice(0, 32) });
+        await this.e.bot.call("editChatInviteLink", { chat_id: botChatId(group), invite_link: group.inviteUrl, name: `др ${group.login}`.slice(0, 32), creates_join_request: true });
       } catch (error) {
         if (error.code !== 400 || !/INVITE_HASH|invite link.*(invalid|revoked|expired)|INVITE_REVOKED/i.test(error.description || "")) throw error;
         const link = await this.e.bot.call("createChatInviteLink", { chat_id: botChatId(group), creates_join_request: true, name: `др ${group.login}`.slice(0, 32) });

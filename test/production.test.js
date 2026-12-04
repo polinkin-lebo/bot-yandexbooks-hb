@@ -505,3 +505,17 @@ test("manual Staff snapshot validates branch, freshness and completeness before 
  assert.equal((await f.engine.fetch(request(body))).status,200);assert.equal(applied,1);
  assert.equal(f.data.get('staff-sync').source,'manual');
 });
+test("manual invite refresh updates event and old invitation buttons on the same chat",async()=>{
+ const f=fixture(); const group={login:MEMBER.login,chatId:'100',botsReady:true,inviteUrl:'https://t.me/+old'};
+ f.data.set('group:'+MEMBER.login,group);f.data.get('config').presentationEnabled=true;f.data.get('config').annualEnabled=true;
+ const event={...formatEvent(MEMBER,'2026-12-02'),chatId:'100',inviteUrl:group.inviteUrl};
+ f.data.set('event:'+event.key,event);
+ f.data.set('delivery:'+event.key+':1',{eventKey:event.key,userId:1,status:'sent',messageId:77,keyboard:[[{text:'Добавиться',url:group.inviteUrl}]],presentationText:event.text});
+ const call=f.engine.bot.call;f.engine.bot.call=async(method,params)=>method==='createChatInviteLink'?{invite_link:'https://t.me/+new',creates_join_request:true}:call(method,params);
+ const request=chatId=>new Request('https://internal/admin/refresh-invite',{method:'POST',headers:{Authorization:`Bearer ${f.env.TEST_ADMIN_TOKEN}`,'Content-Type':'application/json'},body:JSON.stringify({login:MEMBER.login,chatId})});
+ assert.equal((await f.engine.fetch(request('wrong'))).status,409);
+ const r=await f.engine.fetch(request('100'));assert.equal(r.status,200);
+ assert.equal(f.data.get('event:'+event.key).inviteUrl,'https://t.me/+new');
+ assert.equal(f.data.get('group:'+MEMBER.login).chatId,'100');
+ assert.equal(f.data.get('delivery:'+event.key+':1').keyboard[0][0].url,'https://t.me/+new');
+});

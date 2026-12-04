@@ -133,3 +133,14 @@ test("manual Staff reminder is due Monday at 09 Moscow, is persisted once and ne
  assert.equal([...f.data.keys()].filter(k=>k.startsWith('owner-notification:staff-manual:')).length,2);
  assert.equal(f.data.has('staff-sync'),false);
 });
+test("daily invitation check preserves join-request admission",async()=>{
+ const f=fixture();f.data.set('group:masha',{login:'masha',chatId:'100',botsReady:true,inviteUrl:'https://t.me/+current'});
+ let edited;
+ f.engine.bot.call=async(method,params)=>{
+  if(method==='getChatMember')return{status:'administrator',can_invite_users:true};
+  if(method==='getChat')return{id:-100100};
+  if(method==='editChatInviteLink'){edited=params;return{invite_link:params.invite_link};}
+ };
+ await f.ops.checkGroups(f.data.get('config'));
+ assert.equal(edited.creates_join_request,true);
+});
